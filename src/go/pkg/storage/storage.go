@@ -12,7 +12,7 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // ErrSkipped is the Err of a Batch for a raw file whose type no parser
@@ -31,16 +31,16 @@ var ErrSkipped = errors.New("not a recognised raw file")
 // after the call, and yield releases it (convert.Run does so once the Writer
 // returns). A Writer that keeps the Table beyond Write must Retain it.
 type Batch struct {
-	Ref    catalog.TableRef
+	Ref    schema.TableRef
 	Table  arrow.Table
-	Source *catalog.SourceFile // the raw file's path and SHA-256; nil when not from a raw file
+	Source *SourceFile // the raw file's path and SHA-256; nil when not from a raw file
 	Err    error
 }
 
 // A Reader yields the rows a Selection picks.
 type Reader interface {
 	// Tables are the tables the Reader can yield.
-	Tables() []catalog.TableRef
+	Tables() []schema.TableRef
 	// Read calls yield once per Batch, in order, and stops at the first
 	// error yield returns (and returns it). yield owns each Batch's Table
 	// (see Batch). An error from Read itself means
@@ -52,7 +52,7 @@ type Reader interface {
 // A Writer takes the Batches of a run.
 type Writer interface {
 	// Accepts reports whether the Writer can write ref's table.
-	Accepts(ref catalog.TableRef) bool
+	Accepts(ref schema.TableRef) bool
 	// Write writes one Batch (many are written per table) and returns what
 	// it wrote now, which may be nothing for a Writer that holds batches
 	// until Close. A Writer reports its outputs through this return value or
@@ -66,7 +66,7 @@ type Writer interface {
 
 // An Output is something a Writer wrote.
 type Output struct {
-	Ref   catalog.TableRef
+	Ref   schema.TableRef
 	Kind  string // "file" when empty; the Iceberg Writer's is "iceberg"
 	Path  string
 	Rows  int64

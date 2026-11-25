@@ -149,7 +149,7 @@ GNSS_OBSERVATIONS = TableDef(
     level=0,
     doc=(
         "GNSS observations, one row per (epoch, satellite, signal), from RANGEA "
-        "(NOVATEL, NOV000.bin, QCPIN) and RANGECMP/RANGECMP5 (NOV770). Extends "
+        "(NOV000.bin, QCPIN) and RANGECMP/RANGECMP5 (NOV770). Extends "
         "the gnsstools observations schema with scope columns; station_id holds "
         "the Station. Log_Source keeps multiple antennas separate."
     ),

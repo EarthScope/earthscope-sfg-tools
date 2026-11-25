@@ -40,7 +40,7 @@ fixtures=(
 	"$data/test_gcc1_20250821_205746_00062_NOV000.bin"
 	"$data/test_gcc1_20250822_DFOP00.raw"
 )
-# Every table of gnssa_l0 (datamodels.GNSSA_L0), by its bare name.
+# Every table of gnssa_l0 (earthscope.GNSSA_L0), by its bare name.
 tables=(
 	travel_times inspva insstdev gnss_observations attitude_ahrs sound_speed
 	gnss_antenna_positions gnss_satellites_in_view gnss_dop gnss_course_speed
@@ -111,7 +111,7 @@ if [ "$rc" != 0 ]; then
 	exit 1
 fi
 
-# definitions: the datamodels declarations are consistent and the README
+# definitions: the earthscope declarations are consistent and the README
 # diagram generated from them is current.
 rc=0
 (cd "$go_dir" && go run ./dev/gen_readme -check) >"$tmp/definitions.log" 2>&1 || rc=$?

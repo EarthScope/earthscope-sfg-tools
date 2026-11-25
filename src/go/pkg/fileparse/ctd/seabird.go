@@ -20,9 +20,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 )
 
 // Default columns when the header names none, as in the Python parser.
@@ -49,13 +48,15 @@ type seabirdHeader struct {
 	badFlag            *float64
 }
 
-// ParseSeabird parses the Sea-Bird .cnv file at path into sound_speed rows, every row at the header's cast time. Data rows
-// that are short, not numeric, flagged bad or above the surface are skipped
-// and counted.
-func ParseSeabird(path string, src edid.LogSource) ([]datamodels.SoundSpeedRow, error) {
+// ParseSeabird parses the Sea-Bird .cnv file at path into sound_speed rows
+// (SoundSpeed, SEABIRDSEABIRD), every row at the header's cast time. Data
+// rows that are short, not numeric, flagged bad or above the surface are
+// skipped and counted.
+func ParseSeabird(path string) (parsed.ParseResults, error) {
+	res := parsed.New(path, earthscope.FileTypeSEABIRD)
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
@@ -63,10 +64,10 @@ func ParseSeabird(path string, src edid.LogSource) ([]datamodels.SoundSpeedRow, 
 
 	h, err := readHeader(sc)
 	if err != nil {
-		return nil, fmt.Errorf("%s: %w", filepath.Base(path), err)
+		return res, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	var (
-		rs  []datamodels.SoundSpeedRow
+		rs  []earthscope.SoundSpeed
 		bad int
 	)
 	for sc.Scan() {
@@ -85,17 +86,18 @@ func ParseSeabird(path string, src edid.LogSource) ([]datamodels.SoundSpeedRow, 
 			bad++
 			continue
 		}
-		rs = append(rs, datamodels.SoundSpeedRow{Time: h.castTime, Depth: d, Speed: s})
+		rs = append(rs, earthscope.SoundSpeed{Time: h.castTime, Depth: d, Speed: s})
 	}
 	if err := sc.Err(); err != nil {
-		return nil, err
+		return res, err
 	}
 	slog.Debug("parsed SEABIRD", "file", filepath.Base(path), "rows", len(rs), "bad_lines", bad,
 		"cast_time", h.castTime.Format(time.RFC3339))
 	for i := range rs {
-		rs[i].LogSource = datamodels.SEABIRDSEABIRD
+		rs[i].LogSource = earthscope.SEABIRDSEABIRD
 	}
-	return rowutil.Filter(rs, src, func(r datamodels.SoundSpeedRow) edid.LogSource { return r.LogSource }), nil
+	parsed.Add(&res, rs...)
+	return res, nil
 }
 
 // readHeader reads sc up to and including the "*END*" line.

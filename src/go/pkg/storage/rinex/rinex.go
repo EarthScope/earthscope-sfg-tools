@@ -1,7 +1,7 @@
 // Package rinex is the RINEX Writer: it takes the gnss_observations Batches
 // of one stream, converts them back to epochs (ToEpochs) and, at Close,
 // writes one daily RINEX observation file per day. It accepts only
-// datamodels.L0GNSSObs. Layering: it imports storage, catalog, datamodels
+// earthscope.L0GNSSObs. Layering: it imports storage, earthscope
 // and gnsstools, not convert or cmd.
 package rinex
 
@@ -16,9 +16,9 @@ import (
 
 	gnssrinex "gitlab.com/earthscope/gnsstools/codecs/rinex"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
 // Writer buffers the epochs of the Batches it is given and writes them, at
@@ -56,8 +56,8 @@ func NewWriter(dir string, settings *gnssrinex.Settings, moduloMillis int64) *Wr
 }
 
 // Accepts is true only for gnss_observations.
-func (w *Writer) Accepts(ref catalog.TableRef) bool {
-	return ref.Database == datamodels.L0GNSSObs.Database && ref.Def.Name == datamodels.L0GNSSObs.Def.Name
+func (w *Writer) Accepts(ref schema.TableRef) bool {
+	return ref.Database == earthscope.L0GNSSObs.Database && ref.Def.Name == earthscope.L0GNSSObs.Def.Name
 }
 
 // Write converts b's rows to epochs and holds them until Close.
@@ -132,7 +132,7 @@ func (w *Writer) Close() error {
 			errs = append(errs, err)
 			continue
 		}
-		out := storage.Output{Ref: datamodels.L0GNSSObs, Path: path, Rows: int64(len(day))}
+		out := storage.Output{Ref: earthscope.L0GNSSObs, Path: path, Rows: int64(len(day))}
 		if info, err := os.Stat(path); err == nil {
 			out.Bytes = info.Size()
 		}

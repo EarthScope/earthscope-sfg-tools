@@ -2,7 +2,7 @@
 
 ## File types → Level 0 tables → log sources
 
-Each raw file type, the Level 0 tables its parsers produce (`fileparse.Parsers`), and the log sources that feed each table. A log source belongs to its file type, so the same name under two file types (e.g. `RANGEA` in NOV000 and QCPIN) is two nodes. Unparsed log sources are left out; see [fileparse/log_sources.md](fileparse/log_sources.md) for the full matrix.
+Each raw file type, the Level 0 tables its parsers produce (`fileparse.Registry`), and the log sources that feed each table. A log source belongs to its file type, so the same name under two file types (e.g. `RANGEA` in NOV000 and QCPIN) is two nodes. Unparsed log sources are left out; see [fileparse/log_sources.md](fileparse/log_sources.md) for the full matrix.
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,6 @@ flowchart LR
     DFOP00[DFOP00]
     QCPIN[QCPIN]
     NOV000[NOV000]
-    NVA[NVA]
     NOV770[NOV770]
     AHRS00[AHRS00]
     CTD[CTD]
@@ -45,9 +44,6 @@ flowchart LR
     NOV000 --> inspva
     NOV000 --> insstdev
     NOV000 --> gnss_observations
-    NVA --> inspva
-    NVA --> insstdev
-    NVA --> gnss_observations
     NOV770 --> gnss_observations
     AHRS00 --> attitude_ahrs
     CTD --> sound_speed
@@ -64,12 +60,9 @@ flowchart LR
     travel_times --> DFOP00_INTG_RPLY([DFOP00 · INTG-RPLY])
     travel_times --> QCPIN_INTG_RPLY([QCPIN · INTG-RPLY])
     inspva --> NOV000_INSPVAA([NOV000 · INSPVAA])
-    inspva --> NVA_INSPVAA([NVA · INSPVAA])
     inspva --> DFOP00_INSPVAA([DFOP00 · INSPVAA])
     insstdev --> NOV000_INSSTDEVA([NOV000 · INSSTDEVA])
-    insstdev --> NVA_INSSTDEVA([NVA · INSSTDEVA])
     gnss_observations --> NOV000_RANGEA([NOV000 · RANGEA])
-    gnss_observations --> NVA_RANGEA([NVA · RANGEA])
     gnss_observations --> NOV770_RANGECMPB([NOV770 · RANGECMPB])
     gnss_observations --> NOV770_RANGECMPB_1([NOV770 · RANGECMPB_1])
     gnss_observations --> NOV770_RANGECMP5B([NOV770 · RANGECMP5B])

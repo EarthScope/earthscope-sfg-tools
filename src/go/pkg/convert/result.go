@@ -8,10 +8,19 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
+
+// ErrUsage is matched (errors.Is) by an error that states a run wrongly: a
+// missing, inapplicable or invalid flag. ExitCode maps it to ExitUsage.
+var ErrUsage = errors.New("usage")
+
+// usageError is a usage error whose text is Err's.
+type usageError struct{ Err error }
+
+func (e *usageError) Error() string   { return e.Err.Error() }
+func (e *usageError) Unwrap() []error { return []error{e.Err, ErrUsage} }
 
 // ResultSchema is the version of the Result document. Fields are only ever
 // added; a reader of version 1 keeps working.
@@ -102,19 +111,19 @@ type Error struct {
 func UsageResult(err error) *Result {
 	res := &Result{Schema: ResultSchema, Command: "convert",
 		Inputs: []Input{}, Streams: []Stream{}, Outputs: []Output{}, Errors: []Error{}}
-	res.addError("usage", "", err)
+	res.AddError("usage", "", err)
 	return res
 }
 
-func (r *Result) addError(stage, subject string, err error) {
+// AddError records a failure at stage on subject.
+func (r *Result) AddError(stage, subject string, err error) {
 	r.Errors = append(r.Errors, Error{Stage: stage, Subject: subject, Message: err.Error()})
 }
 
 // ExitCode is the exit code of a run that returned res and err.
 func ExitCode(res *Result, err error) int {
-	var usage *UsageError
 	switch {
-	case errors.As(err, &usage):
+	case errors.Is(err, ErrUsage):
 		return ExitUsage
 	case res != nil && len(res.Errors) > 0 && res.Errors[0].Stage == "usage":
 		return ExitUsage
@@ -133,42 +142,6 @@ func ExitCode(res *Result, err error) int {
 	}
 }
 
-func sourceEndpoint(s Spec) *Endpoint {
-	e := &Endpoint{Kind: s.Source, Catalog: s.SourceCatalog, Types: s.SourceTypes}
-	if len(s.SourceURIs) > 0 {
-		e.URI = s.SourceURIs[0]
-	}
-	if len(s.SourceURIs) > 1 {
-		e.URIs = s.SourceURIs
-	}
-	return e
-}
-
-func (c *Conversion) result() *Result {
-	s := c.spec
-	res := &Result{
-		Schema:  ResultSchema,
-		Command: "convert",
-		Source:  sourceEndpoint(s),
-		Sink:    &Endpoint{Kind: s.Sink, URI: s.SinkURI, Catalog: s.SinkCatalog, TableFormat: s.TableFormat},
-		Scope:   scopeString(s.Scope),
-		Selection: &Selection{
-			LogSource: s.LogSource,
-			Start:     timeString(s.Start),
-			End:       timeString(s.End),
-			Columns:   s.Columns,
-		},
-		Inputs:  []Input{},
-		Streams: []Stream{},
-		Outputs: []Output{},
-		Errors:  []Error{},
-	}
-	for _, ref := range c.tables {
-		res.Source.Tables = append(res.Source.Tables, ref.String())
-	}
-	return res
-}
-
 func scopeString(s edid.Scope) string {
 	out := s.Network
 	for _, p := range []string{s.Station, s.Campaign} {
@@ -177,13 +150,6 @@ func scopeString(s edid.Scope) string {
 		}
 	}
 	return out
-}
-
-func timeString(t time.Time) string {
-	if t.IsZero() {
-		return ""
-	}
-	return t.UTC().Format(time.RFC3339Nano)
 }
 
 // streamTally counts the rows of each stream as batches pass by, with each
@@ -195,17 +161,17 @@ type streamTally struct {
 	byEDID     map[string]*Stream
 }
 
-func newStreamTally(ref catalog.TableRef, schema *arrow.Schema) *streamTally {
+func newStreamTally(ref schema.TableRef, sc *arrow.Schema) *streamTally {
 	def := ref.Def
 	t := &streamTally{table: ref.String(), edid: -1, time: -1, byEDID: map[string]*Stream{}}
-	if schema == nil {
+	if sc == nil {
 		return t
 	}
-	if idx := schema.FieldIndices(datamodels.StreamEDIDName); len(idx) == 1 {
+	if idx := sc.FieldIndices(schema.StreamEDID); len(idx) == 1 {
 		t.edid = idx[0]
 	}
-	if idx := schema.FieldIndices(def.TimeColumn); len(idx) == 1 {
-		if _, ok := schema.Field(idx[0]).Type.(*arrow.TimestampType); ok {
+	if idx := sc.FieldIndices(def.TimeColumn); len(idx) == 1 {
+		if _, ok := sc.Field(idx[0]).Type.(*arrow.TimestampType); ok {
 			t.time = idx[0]
 		}
 	}

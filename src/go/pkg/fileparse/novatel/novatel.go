@@ -1,8 +1,8 @@
-// Package novatel holds the NovAtel decoding shared by NOV000, NVA, QCPIN and the
+// Package novatel holds the NovAtel decoding shared by NOV000, QCPIN and the
 // SV3 event rows (internal/sv3): the ASCII log scanner (plain or GPSA-wrapped) with
 // workarounds for gnsstools scanner bugs, INSPVA/INSSTDEV decoding, RANGEA
-// epoch decoding, and time and INS status names. The tables are built by the
-// datamodels row builders.
+// epoch decoding, and time and INS status names. The rows are earthscope's;
+// the tables are built from them by its table definitions.
 //
 // The ASCII scanner workarounds were adapted from the former pkg/sfg_utils.
 package novatel
@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,10 +24,11 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 	"gitlab.com/earthscope/gnsstools/geodata/gnssiceberg"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/gpsa"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/gpsa"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // Workarounds for two bugs in gnsstools' novatel_ascii scanner (v0.88-v0.105);
@@ -178,26 +180,28 @@ func parseFloats(log string, fields []string, from int, dst ...*float64) error {
 	return nil
 }
 
-// parseNovatelINSPVA decodes an INSPVAA data section:
+// parseNovatelINSPVA decodes an INSPVAA data section, logged at GPS-scale
+// time gps, into a row at UTC:
 // week,seconds,lat,lon,height,north,east,up,roll,pitch,azimuth,status
-func parseNovatelINSPVA(data string, t time.Time) (datamodels.INSPVARow, error) {
+func parseNovatelINSPVA(data string, gps time.Time) (earthscope.INSPVA, error) {
 	f := strings.Split(data, ",")
 	if len(f) < 12 {
-		return datamodels.INSPVARow{}, fmt.Errorf("INSPVAA: %d fields, want 12", len(f))
+		return earthscope.INSPVA{}, fmt.Errorf("INSPVAA: %d fields, want 12", len(f))
 	}
-	r := datamodels.INSPVARow{Time: t, INSStatus: rowutil.OptString(strings.TrimSpace(f[11]))}
-	err := parseFloats("INSPVAA", f, 2, &r.Lat, &r.Lon, &r.Alt, &r.North, &r.East, &r.Up, &r.Roll, &r.Pitch, &r.Azimuth)
+	r := earthscope.INSPVA{Time: rowutil.UTC(gps), INSStatus: rowutil.OptString(strings.TrimSpace(f[11]))}
+	err := parseFloats("INSPVAA", f, 2, &r.Lat, &r.Lon, &r.Alt, &r.North, &r.East, &r.Up, &r.Roll, &r.Pitch, &r.Heading)
 	return r, err
 }
 
-// parseNovatelINSSTDEV decodes an INSSTDEVA data section:
+// parseNovatelINSSTDEV decodes an INSSTDEVA data section, logged at GPS-scale
+// time gps, into a row at UTC:
 // lat_sig,lon_sig,height_sig,north_sig,east_sig,up_sig,roll_sig,pitch_sig,azimuth_sig,ext_sol_stat,time_since_update,...
-func parseNovatelINSSTDEV(data string, t time.Time) (datamodels.INSSTDEVRow, error) {
+func parseNovatelINSSTDEV(data string, gps time.Time) (earthscope.INSSTDEV, error) {
 	f := strings.Split(data, ",")
 	if len(f) < 9 {
-		return datamodels.INSSTDEVRow{}, fmt.Errorf("INSSTDEVA: %d fields, want at least 9", len(f))
+		return earthscope.INSSTDEV{}, fmt.Errorf("INSSTDEVA: %d fields, want at least 9", len(f))
 	}
-	r := datamodels.INSSTDEVRow{Time: t}
+	r := earthscope.INSSTDEV{Time: rowutil.UTC(gps)}
 	if err := parseFloats("INSSTDEVA", f, 0, &r.LatSig, &r.LonSig, &r.AltSig, &r.NorthSig, &r.EastSig, &r.UpSig,
 		&r.RollSig, &r.PitchSig, &r.AzimuthSig); err != nil {
 		return r, err
@@ -214,30 +218,32 @@ func parseNovatelINSSTDEV(data string, t time.Time) (datamodels.INSSTDEVRow, err
 // not data.
 var ErrBadEpochTime = errors.New("bad epoch time")
 
-// --- NovAtel ASCII log scanning (NOV000, NVA) ---
+// --- NovAtel ASCII log scanning (NOV000, QCPIN) ---
 
-// The NovAtel ASCII log types the parsers read (NOV000, NVA, QCPIN), one per
+// The NovAtel ASCII log types the parsers read (NOV000, QCPIN), one per
 // table. Each is also the log source value of its rows.
 const (
-	LogRANGEA    = "RANGEA"        // GNSSObs
-	LogINSPVAA   = edid.LogINSPVAA // INSPVA
-	LogINSSTDEVA = "INSSTDEVA"     // INSSTDEV
+	LogRANGEA    = "RANGEA"              // GNSSObs
+	LogINSPVAA   = earthscope.LogINSPVAA // INSPVA
+	LogINSSTDEVA = "INSSTDEVA"           // INSSTDEV
 )
 
-// Records are the decoded logs of one NovAtel ASCII scan.
+// Records are the decoded logs of one NovAtel ASCII scan. INSPVA and
+// INSSTDEV rows hold UTC (converted from the logs' GPS time).
 type Records struct {
 	Epochs   []observation.Epoch
-	INSPVA   []datamodels.INSPVARow
-	INSSTDEV []datamodels.INSSTDEVRow
+	INSPVA   []earthscope.INSPVA
+	INSSTDEV []earthscope.INSSTDEV
 }
 
-// Scan decodes the want logs of the fileType file at path, read
+// Scan decodes the logs of the want types (LogRANGEA, LogINSPVAA,
+// LogINSSTDEVA) of the fileType file at path, in one pass, read
 // with newScanner (NewGPSAASCIIScanner for GPSA-wrapped logs such as
-// NOV000.bin, NewASCIIScanner for plain ones such as NVA). Logs with no
+// NOV000.bin, NewASCIIScanner for plain ones). Logs with no
 // time fix (header time status UNKNOWN, or week 0, which a receiver still
 // adjusting its clock logs under other statuses), and RANGEA logs whose epoch
 // time fails gnssiceberg.ValidateEpoch, are skipped.
-func Scan(path, fileType string, newScanner func(io.Reader) *ASCIIScanner, want string) (Records, error) {
+func Scan(path, fileType string, newScanner func(io.Reader) *ASCIIScanner, want ...string) (Records, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return Records{}, err
@@ -261,7 +267,7 @@ func Scan(path, fileType string, newScanner func(io.Reader) *ASCIIScanner, want 
 			continue
 		}
 		m, ok := msg.(novatelascii.LongMessage)
-		if !ok || m.Msg != want {
+		if !ok || !slices.Contains(want, m.Msg) {
 			continue
 		}
 		if m.TimeStatus == "UNKNOWN" || m.Week == 0 {
@@ -294,7 +300,7 @@ func novatelTimeStatus(m novatelascii.LongMessage) *string {
 
 // decodeNovatelASCII decodes a RANGEA, INSPVAA or INSSTDEVA log onto the
 // matching slice; other logs are ignored.
-func decodeNovatelASCII(m novatelascii.LongMessage, epochs *[]observation.Epoch, inspva *[]datamodels.INSPVARow, insstdev *[]datamodels.INSSTDEVRow) error {
+func decodeNovatelASCII(m novatelascii.LongMessage, epochs *[]observation.Epoch, inspva *[]earthscope.INSPVA, insstdev *[]earthscope.INSSTDEV) error {
 	switch m.Msg {
 	case LogRANGEA:
 		epoch, err := RANGEAEpoch(m)
@@ -377,11 +383,11 @@ func novatelStatusName(names map[int]string, code int) string {
 	return strconv.Itoa(code)
 }
 
-// ObsRows is one GNSSObsRow per epoch, all of log source src.
-func ObsRows(src edid.LogSource, epochs []observation.Epoch) []datamodels.GNSSObsRow {
-	rows := make([]datamodels.GNSSObsRow, len(epochs))
+// ObsRows is one earthscope.GNSSObs per epoch, all of log source src.
+func ObsRows(src edid.LogSource, epochs []observation.Epoch) []earthscope.GNSSObs {
+	rows := make([]earthscope.GNSSObs, len(epochs))
 	for i, e := range epochs {
-		rows[i] = datamodels.GNSSObsRow{LogSource: src, Epoch: e}
+		rows[i] = earthscope.GNSSObs{Row: schema.Row{LogSource: src}, Epoch: e}
 	}
 	return rows
 }

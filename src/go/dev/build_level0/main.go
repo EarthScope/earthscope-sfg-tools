@@ -24,12 +24,12 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/convert"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/iceberg"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/raw"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/convert"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/raw"
 )
 
 const (
@@ -75,7 +75,7 @@ func run(ctx context.Context, rawDir string, scope edid.Scope, warehouse, typeLi
 		}
 	}
 	log.Printf("warehouse: %s", warehouse)
-	w, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG.Only(tables...), iceberg.Create())
+	w, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG.Only(tables...), iceberg.Create())
 	if err != nil {
 		return err
 	}

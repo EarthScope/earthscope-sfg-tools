@@ -15,21 +15,20 @@ import (
 	"github.com/spf13/pflag"
 	gnssrinex "gitlab.com/earthscope/gnsstools/codecs/rinex"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/convert"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/iceberg"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/raw"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/rinex"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/convert"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/rinex"
 )
 
 var rinexCmd = &cobra.Command{
 	Use:   "rinex [files...]",
 	Short: "Write daily RINEX observation files from raw NovAtel files or an Iceberg catalog",
 	Long: "Reads the gnss_observations of one stream and writes one RINEX observation file per day to --out, named by RINEX 3 convention. " +
-		"--source raw (the default) decodes the raw files given as arguments, all of one --type (NOV000, NOV770, NVA or QCPIN); " +
+		"--source raw (the default) decodes the raw files given as arguments, all of one --type (NOV000, NOV770 or QCPIN); " +
 		"--source iceberg reads the Level 0 gnss_observations table of the --catalog/--warehouse catalog for --scope. " +
 		"Epochs from all files are merged, ordered and de-duplicated by time, cycle slips are flagged from the receiver lock times, then epochs are optionally decimated (slips on dropped epochs carry to the next kept one). " +
 		"Logs with no time fix (status UNKNOWN or GPS week 0) are dropped. " +
@@ -62,7 +61,7 @@ func init() {
 	f := rinexCmd.Flags()
 	addRINEXFlags(f, "")
 	f.String("source", "raw", "where the observations come from: raw (the files given as arguments) or iceberg (a catalog)")
-	f.String("type", "", "file type of the stream: NOV000, NOV770, NVA or QCPIN (raw: required)")
+	f.String("type", "", "file type of the stream: NOV000, NOV770 or QCPIN (raw: required)")
 	f.String("scope", "", "NET/STA/CAMP of the stream (iceberg: required; raw: names the rows, default none; NET[/STA[/CAMP]] needs the full scope with --log-source)")
 	rootCmd.AddCommand(rinexCmd)
 }
@@ -87,7 +86,7 @@ func runRINEX(cmd *cobra.Command, files []string) error {
 	scope, _ := f.GetString("scope")
 	if scope != "" {
 		var err error
-		if r.scope, err = convert.ParseScope(scope); err != nil {
+		if r.scope, err = ParseScope(scope); err != nil {
 			return err
 		}
 		r.scopeGiven = true
@@ -128,7 +127,7 @@ func (r rinexRun) run(ctx context.Context) error {
 		return err // the Writer refused a table: a usage error
 	}
 	if conflict := w.Conflict(); errors.Is(conflict, rinex.ErrMultipleStreams) {
-		return &convert.UsageError{Err: fmt.Errorf("%w: choose one with --type and --log-source", conflict)}
+		return &usageError{Err: fmt.Errorf("%w: choose one with --type and --log-source", conflict)}
 	}
 	for _, e := range res.Errors {
 		slog.Error(e.Message, "stage", e.Stage, "subject", e.Subject)
@@ -145,18 +144,18 @@ func (r rinexRun) run(ctx context.Context) error {
 // reader checks the request and makes the Reader and Selection of its source.
 func (r rinexRun) reader(ctx context.Context) (storage.Reader, storage.Selection, error) {
 	usage := func(format string, args ...any) (storage.Reader, storage.Selection, error) {
-		return nil, storage.Selection{}, &convert.UsageError{Err: fmt.Errorf(format, args...)}
+		return nil, storage.Selection{}, &usageError{Err: fmt.Errorf(format, args...)}
 	}
 	if r.modulo < 0 {
 		return usage("--modulo %d: want 0 or more", r.modulo)
 	}
-	sel := storage.Selection{Scope: r.scope, Tables: append([]catalog.TableRef(nil), datamodels.L0GNSSObs)}
+	sel := storage.Selection{Scope: r.scope, Tables: append([]schema.TableRef(nil), earthscope.L0GNSSObs)}
 	if r.logSource != "" {
 		if r.fileType == "" {
 			return usage("--log-source %s needs --type", r.logSource)
 		}
 		ls := edid.LogSource{FileType: r.fileType, Name: r.logSource}
-		if err := convert.CheckLogSource(ls, datamodels.L0GNSSObs); err != nil {
+		if err := CheckLogSource(ls, earthscope.L0GNSSObs); err != nil {
 			return nil, sel, err
 		}
 		sel.LogSources = []edid.LogSource{ls}
@@ -180,7 +179,7 @@ func (r rinexRun) reader(ctx context.Context) (storage.Reader, storage.Selection
 		} else if r.scope.Campaign == "" {
 			return usage("--scope: --source raw wants NET/STA/CAMP")
 		}
-		rdr, err := raw.NewReader(r.files, raw.Types(r.fileType), raw.AsGiven())
+		rdr, err := newRawReader(r.files, []string{r.fileType}, 0, 0, true)
 		if err != nil {
 			return usage("%w", err)
 		}
@@ -197,22 +196,19 @@ func (r rinexRun) reader(ctx context.Context) (storage.Reader, storage.Selection
 			if err != nil {
 				return usage("--day: %w", err)
 			}
-			sel.Window = &catalog.Window{Min: arrow.Timestamp(day.UnixMicro()),
+			sel.Window = &storage.Window{Min: arrow.Timestamp(day.UnixMicro()),
 				Max: arrow.Timestamp(day.AddDate(0, 0, 1).UnixMicro() - 1)}
 		}
-		cfg, err := catalog.ParseConfig(r.catalog, r.warehouse)
+		cfg, err := iceberg.ParseConfig(r.catalog, r.warehouse)
 		if err != nil {
 			return usage("--catalog: %w", err)
 		}
 		cfg = cfg.WithDatabasePrefix(r.prefix)
-		if _, err := sel.Filter(datamodels.L0GNSSObs.Def); err != nil {
+		if _, err := sel.Filter(earthscope.L0GNSSObs.Def); err != nil {
 			return usage("%w", err)
 		}
-		rdr, err := iceberg.New(ctx, cfg, datamodels.SFG.Only(datamodels.L0GNSSObs))
-		if err != nil {
-			return nil, sel, err
-		}
-		return rdr, sel, nil
+		rdr, err := openIcebergReader(ctx, cfg, sel.Tables)
+		return rdr, sel, err
 	default:
 		return usage("--source %q: want raw or iceberg", r.source)
 	}

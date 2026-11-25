@@ -1,5 +1,5 @@
 // Package raw is the Reader of raw instrument files, built on the parser
-// registry (fileparse.Parsers): each file is parsed once per table its type
+// registry (fileparse.Registry): each file is parsed once per table its type
 // feeds, and each parse is one Batch.
 package raw
 
@@ -14,19 +14,18 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
 // dirPattern is the base-name glob read when an input is a campaign raw
 // directory, relative to it: fileparse.Patterns, except that QC PIN files
-// are unpacked under the campaign's qc/, beside the raw directory. NVA has no
-// pattern, so a directory never yields it.
+// are unpacked under the campaign's qc/, beside the raw directory.
 func dirPattern(fileType string) string {
-	if fileType == fileparse.FileTypeQCPIN {
+	if fileType == earthscope.FileTypeQCPIN {
 		return "../qc/*/*.pin"
 	}
 	return fileparse.Patterns[fileType]
@@ -71,7 +70,7 @@ func Workers(n int) Option { return func(r *Reader) { r.workers = n } }
 // NewReader makes a Reader of inputs: files, globs or directories. A
 // directory yields the files matching each file type's name pattern; a file
 // or glob match is of the file type its name matches (see
-// fileparse.FileTypeOf), and a file of none is yielded as a Batch with
+// fileparse.For), and a file of none is yielded as a Batch with
 // storage.ErrSkipped. Files are read in sorted order, each once however
 // often it is named, skipping the "._" files macOS writes on non-Mac
 // volumes. It fails on no inputs, an invalid glob, or an Option naming a
@@ -112,11 +111,11 @@ func NewReader(inputs []string, opts ...Option) (*Reader, error) {
 }
 
 // Tables are the tables the Reader's file types feed, in declaration order.
-func (r *Reader) Tables() []catalog.TableRef {
-	var out []catalog.TableRef
-	for _, ref := range datamodels.GNSSA_L0.Refs() {
-		for _, p := range fileparse.Parsers {
-			if sameRef(p.Ref, ref) && r.reads(p.FileType) {
+func (r *Reader) Tables() []schema.TableRef {
+	var out []schema.TableRef
+	for _, ref := range earthscope.GNSSA_L0.Refs() {
+		for _, ft := range fileparse.FileTypes() {
+			if _, ok := fileparse.Registry[ft][ref.Def.Name]; ok && r.reads(ft) {
 				out = append(out, ref)
 				break
 			}
@@ -125,7 +124,7 @@ func (r *Reader) Tables() []catalog.TableRef {
 	return out
 }
 
-func sameRef(a, b catalog.TableRef) bool { return a.Database == b.Database && a.Def.Name == b.Def.Name }
+func sameRef(a, b schema.TableRef) bool { return a.Database == b.Database && a.Def.Name == b.Def.Name }
 
 func (r *Reader) reads(fileType string) bool {
 	return r.types == nil || slices.Contains(r.types, fileType)
@@ -146,11 +145,7 @@ func (r *Reader) files() (found []file, skipped []string, err error) {
 	byType := map[string][]string{}
 	types := r.types
 	if types == nil {
-		for _, p := range fileparse.Parsers {
-			if !slices.Contains(types, p.FileType) {
-				types = append(types, p.FileType)
-			}
-		}
+		types = fileparse.FileTypes()
 	}
 	for _, in := range r.inputs {
 		info, serr := os.Stat(in)
@@ -179,8 +174,8 @@ func (r *Reader) files() (found []file, skipped []string, err error) {
 			case r.asGiven:
 				ft = r.types[0]
 			default:
-				if ft = fileparse.FileTypeOf(path); ft != "" && !slices.Contains(types, ft) {
-					ft = ""
+				if ps, err := fileparse.For(path); err == nil && len(ps) > 0 && slices.Contains(types, ps[0].FileType) {
+					ft = ps[0].FileType
 				}
 			}
 			if ft == "" {
@@ -238,7 +233,7 @@ func jobs(found []file, sel storage.Selection) []job {
 			}
 		}
 		for _, p := range fileparse.ForFileType(f.fileType) {
-			if len(sel.Tables) > 0 && !slices.ContainsFunc(sel.Tables, func(t catalog.TableRef) bool { return sameRef(t, p.Ref) }) {
+			if len(sel.Tables) > 0 && !slices.ContainsFunc(sel.Tables, func(t schema.TableRef) bool { return sameRef(t, p.Ref) }) {
 				continue
 			}
 			if len(named) == 0 {
@@ -287,7 +282,7 @@ func (r *Reader) Read(ctx context.Context, sel storage.Selection, yield func(sto
 	}
 	r.mu.Unlock()
 	for _, path := range skipped {
-		if err := yield(storage.Batch{Source: &catalog.SourceFile{Path: path}, Err: storage.ErrSkipped}); err != nil {
+		if err := yield(storage.Batch{Source: &storage.SourceFile{Path: path}, Err: storage.ErrSkipped}); err != nil {
 			return err
 		}
 	}
@@ -362,14 +357,14 @@ func (r *Reader) Read(ctx context.Context, sel storage.Selection, yield func(sto
 // run parses j's file (only j.src's rows if set) and hashes it.
 func (j job) run(scope edid.Scope) storage.Batch {
 	fail := func(err error) storage.Batch {
-		return storage.Batch{Ref: j.p.Ref, Source: &catalog.SourceFile{Path: j.path},
+		return storage.Batch{Ref: j.p.Ref, Source: &storage.SourceFile{Path: j.path},
 			Err: fmt.Errorf("%s: %w", j.p.Ref.Def.Name, err)}
 	}
 	tbl, err := j.p.Parse(j.path, j.src, scope)
 	if err != nil {
 		return fail(err)
 	}
-	src, err := catalog.HashFile(j.path)
+	src, err := storage.HashFile(j.path)
 	if err != nil {
 		tbl.Release()
 		return fail(err)

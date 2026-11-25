@@ -18,7 +18,7 @@
 //     result. R is the two-way range in microseconds, the range DFOP00 logs
 //     for the same reply; R0 means no reply was detected.
 //   - TCVR_CONFIG (CS, PORT replies) and TCVR_INFO (US, FS, DIAG replies):
-//     transceiver_settings rows, one per key; ParseSettings returns both.
+//     transceiver_settings rows, one per key.
 //
 // The transceiver's own unit ID (e.g. 2010) leads every reply.
 package tcvr00
@@ -34,16 +34,18 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/gpsa"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/gpsa"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // settingsLogSource is the log source of each settings reply type.
 var settingsLogSource = map[string]edid.LogSource{
-	"CS": datamodels.TCVR00Config, "PORT": datamodels.TCVR00Config,
-	"US": datamodels.TCVR00Info, "FS": datamodels.TCVR00Info, "DIAG": datamodels.TCVR00Info,
+	"CS": earthscope.TCVR00Config, "PORT": earthscope.TCVR00Config,
+	"US": earthscope.TCVR00Info, "FS": earthscope.TCVR00Info, "DIAG": earthscope.TCVR00Info,
 }
 
 // tcvr00Message is one request or reply and the time of the packet carrying it.
@@ -54,54 +56,43 @@ type tcvr00Message struct {
 	body    string    // after the command and its ":" separator
 }
 
-// ParseInterrogations parses the triggers of the TCVR00.bin file at path into
-// transceiver_interrogations rows, each with
-// the targets and settings of the IR and IT exchange before it. Triggers
-// with no known targets are skipped and counted.
-func ParseInterrogations(path string, src edid.LogSource) ([]datamodels.TransceiverInterrogationRow, error) {
+// Parse parses the messages of the TCVR00.bin file at path, read once, into:
+//
+//   - transceiver_interrogations rows (TCVR00Interrogate): one per trigger,
+//     with the targets and settings of the IR and IT exchange before it.
+//     Triggers with no known targets are skipped and counted.
+//   - transceiver_ranges rows (TCVR00RangeResult): one per transponder of
+//     each BR result, timed by the trigger it answers. Results with no
+//     trigger before them, and targets that do not parse, are skipped and
+//     counted.
+//   - transceiver_settings rows (TCVR_CONFIG and TCVR_INFO): one per key of
+//     each settings reply.
+func Parse(path string) (parsed.ParseResults, error) {
+	res := parsed.New(path, earthscope.FileTypeTCVR00)
 	msgs, corrupt, err := readTCVR00File(path)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
-	rs, noTargets := interrogations(msgs)
-	slog.Debug("parsed TCVR00 interrogations", "file", filepath.Base(path), "rows", len(rs),
-		"no_targets", noTargets, "corrupt_packets", corrupt)
-	for i := range rs {
-		rs[i].LogSource = datamodels.TCVR00Interrogate
-	}
-	return rowutil.Filter(rs, src, func(r datamodels.TransceiverInterrogationRow) edid.LogSource { return r.LogSource }), nil
-}
+	name := filepath.Base(path)
 
-// ParseRanges parses the BR results of the TCVR00.bin file at path into
-// transceiver_ranges rows, one per transponder,
-// timed by the trigger they answer. Results with no trigger before them, and
-// targets that do not parse, are skipped and counted.
-func ParseRanges(path string, src edid.LogSource) ([]datamodels.TransceiverRangeRow, error) {
-	msgs, corrupt, err := readTCVR00File(path)
-	if err != nil {
-		return nil, err
+	irs, noTargets := interrogations(msgs)
+	for i := range irs {
+		irs[i].LogSource = earthscope.TCVR00Interrogate
 	}
-	rs, noTrigger, bad := ranges(msgs)
-	slog.Debug("parsed TCVR00 ranges", "file", filepath.Base(path), "rows", len(rs),
-		"no_trigger", noTrigger, "bad_targets", bad, "corrupt_packets", corrupt)
-	for i := range rs {
-		rs[i].LogSource = datamodels.TCVR00RangeResult
+	rgs, noTrigger, bad := ranges(msgs)
+	for i := range rgs {
+		rgs[i].LogSource = earthscope.TCVR00RangeResult
 	}
-	return rowutil.Filter(rs, src, func(r datamodels.TransceiverRangeRow) edid.LogSource { return r.LogSource }), nil
-}
+	sets := settings(msgs)
+	slog.Debug("parsed TCVR00", "file", name, "messages", len(msgs), "corrupt_packets", corrupt,
+		"interrogations", len(irs), "no_targets", noTargets,
+		"ranges", len(rgs), "no_trigger", noTrigger, "bad_targets", bad,
+		"settings", len(sets))
 
-// ParseSettings parses the settings replies of the TCVR00.bin file at path into
-// transceiver_settings rows, one per key: the
-// CS and PORT replies with log source TCVR_CONFIG, the US, FS and DIAG replies
-// with TCVR_INFO.
-func ParseSettings(path string, src edid.LogSource) ([]datamodels.TransceiverSettingRow, error) {
-	msgs, corrupt, err := readTCVR00File(path)
-	if err != nil {
-		return nil, err
-	}
-	rs := settings(msgs)
-	slog.Debug("parsed TCVR00 settings", "file", filepath.Base(path), "rows", len(rs), "corrupt_packets", corrupt)
-	return rowutil.Filter(rs, src, func(r datamodels.TransceiverSettingRow) edid.LogSource { return r.LogSource }), nil
+	parsed.Add(&res, irs...)
+	parsed.Add(&res, rgs...)
+	parsed.Add(&res, sets...)
+	return res, nil
 }
 
 // readTCVR00File reads the messages of the TCVR00.bin file at path.
@@ -229,16 +220,16 @@ func tryFloat(v string) *float64 {
 // interrogations is one row per trigger (<TRG), carrying the targets of the
 // last <IR request and the settings of the last >IR and >IT replies, all
 // cleared by the next <IR. noTargets counts triggers with no known targets.
-func interrogations(msgs []tcvr00Message) (rs []datamodels.TransceiverInterrogationRow, noTargets int) {
+func interrogations(msgs []tcvr00Message) (rs []earthscope.TransceiverInterrogations, noTargets int) {
 	var (
-		cur      datamodels.TransceiverInterrogationRow
+		cur      earthscope.TransceiverInterrogations
 		targets  []string
 		settings []string
 	)
 	for _, m := range msgs {
 		switch {
 		case !m.reply && m.command == "IR":
-			cur, targets, settings = datamodels.TransceiverInterrogationRow{}, nil, nil
+			cur, targets, settings = earthscope.TransceiverInterrogations{}, nil, nil
 			for _, t := range strings.Split(m.body, ",") {
 				if t != "" {
 					targets = append(targets, t)
@@ -299,7 +290,7 @@ func interrogations(msgs []tcvr00Message) (rs []datamodels.TransceiverInterrogat
 // ranges is one row per transponder of each >BR result, timed by the <TRG
 // before it. noTrigger counts results with no trigger since the previous
 // result; bad counts target entries that do not parse.
-func ranges(msgs []tcvr00Message) (rs []datamodels.TransceiverRangeRow, noTrigger, bad int) {
+func ranges(msgs []tcvr00Message) (rs []earthscope.TransceiverRanges, noTrigger, bad int) {
 	var trigger *time.Time
 	for _, m := range msgs {
 		switch {
@@ -338,17 +329,17 @@ func ranges(msgs []tcvr00Message) (rs []datamodels.TransceiverRangeRow, noTrigge
 }
 
 // rangeTarget parses one BR target, IR5209;R3464032[XC93,SNR25,DBV-20,TEL;NONE,DOP0.00].
-func rangeTarget(item string) (datamodels.TransceiverRangeRow, bool) {
+func rangeTarget(item string) (earthscope.TransceiverRanges, bool) {
 	addr, rest, _ := strings.Cut(item, ";")
 	open, closing := strings.IndexByte(rest, '['), strings.LastIndexByte(rest, ']')
 	if addr == "" || !strings.HasPrefix(rest, "R") || open < 0 || closing < open {
-		return datamodels.TransceiverRangeRow{}, false
+		return earthscope.TransceiverRanges{}, false
 	}
 	us, err := strconv.ParseInt(rest[1:open], 10, 64)
 	if err != nil || us < 0 {
-		return datamodels.TransceiverRangeRow{}, false
+		return earthscope.TransceiverRanges{}, false
 	}
-	r := datamodels.TransceiverRangeRow{MTID: addr, Detected: us != 0}
+	r := earthscope.TransceiverRanges{MTID: addr, Detected: us != 0}
 	if us != 0 {
 		s := float64(us) / 1e6
 		r.TravelTime = &s
@@ -376,7 +367,7 @@ func rangeTarget(item string) (datamodels.TransceiverRangeRow, bool) {
 
 // settings is one row per key of each settings reply, in the stream of the
 // reply type's log source.
-func settings(msgs []tcvr00Message) (rs []datamodels.TransceiverSettingRow) {
+func settings(msgs []tcvr00Message) (rs []earthscope.TransceiverSettings) {
 	for _, m := range msgs {
 		logSource, ok := settingsLogSource[m.command]
 		if !m.reply || !ok {
@@ -388,7 +379,7 @@ func settings(msgs []tcvr00Message) (rs []datamodels.TransceiverSettingRow) {
 			if k == "" {
 				continue
 			}
-			rs = append(rs, datamodels.TransceiverSettingRow{LogSource: logSource, Time: m.at, Unit: unit, Command: m.command, Key: k, Value: v})
+			rs = append(rs, earthscope.TransceiverSettings{Row: schema.Row{LogSource: logSource}, Time: m.at, Unit: unit, Command: m.command, Key: k, Value: v})
 		}
 	}
 	return rs

@@ -1,24 +1,13 @@
 // Package rowutil holds the small helpers the format packages share when they
-// build rows: the log source filter every parse function applies and an
-// optional-string constructor.
+// build rows: an optional-string constructor and the GPS to UTC time
+// conversion.
 package rowutil
 
-import "github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
+import (
+	"time"
 
-// Filter returns the rows whose log source is src, or all of rows when src is
-// edid.AllLogSources. logSource reads a row's LogSource.
-func Filter[R any](rows []R, src edid.LogSource, logSource func(R) edid.LogSource) []R {
-	if src.IsAll() {
-		return rows
-	}
-	var out []R
-	for _, r := range rows {
-		if logSource(r) == src {
-			out = append(out, r)
-		}
-	}
-	return out
-}
+	"gitlab.com/earthscope/gnsstools/core/gnss/gnsstime"
+)
 
 // OptString is &v, or nil when v is empty.
 func OptString(v string) *string {
@@ -27,3 +16,7 @@ func OptString(v string) *string {
 	}
 	return &v
 }
+
+// UTC is the GPS-scale time gps in UTC. Rows hold UTC, so a parser whose
+// source time is GPS-scale converts it with UTC before filling the row.
+func UTC(gps time.Time) time.Time { return gnsstime.GPSTimeToUTC(gps) }

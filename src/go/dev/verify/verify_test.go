@@ -1,5 +1,5 @@
 // Package verify is the end-to-end check of the library on the repo's raw
-// fixtures: it drives fileparse, datamodels and catalog directly (verify.sh
+// fixtures: it drives fileparse, earthscope and catalog directly (verify.sh
 // drives the sfg binary instead). From src/go:
 //
 //	go test ./dev/verify/ -count=1 -v
@@ -13,13 +13,16 @@ package verify
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -34,18 +37,21 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/gnss"
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/convert"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/nov770"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/files"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/iceberg"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/raw"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage/rinex"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/convert"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/nov770"
+	parseres "github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/files"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/raw"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/rinex"
 )
+
+var update = flag.Bool("update", false, "rewrite the golden files (schemas.golden, digests.golden, digests_sample.golden) instead of comparing")
 
 var glueFlag = flag.Bool("glue", false, "also run the Glue tests, against the dev_ databases under SFG_DEV_WAREHOUSE")
 
@@ -64,6 +70,24 @@ var fixtures = []string{
 	"test_20260331_174553_00030_NOV770.raw",
 	"test_gcc1_20250821_205746_00062_NOV000.bin",
 	"test_gcc1_20250822_DFOP00.raw",
+}
+
+// sampleFiles are the files of the SLT1 sample (SFG_SAMPLE_RAW) that
+// TestTableDigests pins, by base name; a missing file fails the test.
+var sampleFiles = []string{
+	"341517_001_20260602_195431_00042_AHRS00.bin",
+	"341517_001_20260602_201842_00042_AHRS00.bin",
+	"341517_001_20260602_204128_00043_AHRS00.bin",
+	"341517_001_20260603_081445_00046_AHRS00.bin",
+	"341517_001_20260602_195431_00042_TCVR00.bin",
+	"341517_001_20260602_201842_00042_TCVR00.bin",
+	"341517_001_20260602_204128_00043_TCVR00.bin",
+	"341517_001_20260603_020118_00045_TCVR00.bin",
+	"341517_001_20260603_081445_00046_TCVR00.bin",
+	"341517_001_20260603_000000_00044_GNSS00.bin",
+	"341517_001_20260603_042240_00045_DFOP00.raw",
+	"341517_001_20260603_050040_00045_NOV000.bin",
+	"341517_001_20260603_000000_00044_NOV770.raw",
 }
 
 // counts is row counts by table name, then stream_edid.
@@ -101,10 +125,12 @@ func parseAll(t *testing.T) []parsed {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("fixture: %v", err)
 		}
-		ft := fileparse.FileTypeOf(path)
-		ps := fileparse.ForFileType(ft)
+		ps, err := fileparse.For(path)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 		if len(ps) == 0 {
-			t.Fatalf("%s: no parsers for file type %q", name, ft)
+			t.Fatalf("%s: no parsers for its file type", name)
 		}
 		for _, p := range ps {
 			rows, err := p.Parse(path, edid.AllLogSources, scope)
@@ -120,9 +146,9 @@ func parseAll(t *testing.T) []parsed {
 
 // streamCounts counts the rows of an Arrow table by stream_edid.
 func streamCounts(tb arrow.Table) (map[string]int64, error) {
-	idx := tb.Schema().FieldIndices(catalog.StreamEDIDName)
+	idx := tb.Schema().FieldIndices(schema.StreamEDID)
 	if len(idx) != 1 {
-		return nil, fmt.Errorf("want one %s column, have %d", catalog.StreamEDIDName, len(idx))
+		return nil, fmt.Errorf("want one %s column, have %d", schema.StreamEDID, len(idx))
 	}
 	out := map[string]int64{}
 	rdr := array.NewTableReader(tb, -1)
@@ -130,7 +156,7 @@ func streamCounts(tb arrow.Table) (map[string]int64, error) {
 	for rdr.Next() {
 		col, ok := rdr.RecordBatch().Column(idx[0]).(*array.String)
 		if !ok {
-			return nil, fmt.Errorf("%s is not a string column", catalog.StreamEDIDName)
+			return nil, fmt.Errorf("%s is not a string column", schema.StreamEDID)
 		}
 		for i := range col.Len() {
 			if !col.IsNull(i) {
@@ -229,47 +255,36 @@ func TestFixturesYield(t *testing.T) {
 		}
 		return n
 	}
-	if rowsOf(fileparse.FileTypeDFOP00) == 0 {
+	if rowsOf(earthscope.FileTypeDFOP00) == 0 {
 		t.Error("DFOP00 fixture gave no rows")
 	}
-	if rowsOf(fileparse.FileTypeNOV770) == 0 {
+	if rowsOf(earthscope.FileTypeNOV770) == 0 {
 		t.Error("NOV770 fixture gave no rows")
 	}
 	// Every record of the NOV000 fixture predates a time fix and is skipped
 	// by design; it must still parse without error (parseAll checks).
-	if n := rowsOf(fileparse.FileTypeNOV000); n != 0 {
+	if n := rowsOf(earthscope.FileTypeNOV000); n != 0 {
 		t.Errorf("NOV000 fixture gave %d rows, want 0", n)
 	}
 }
 
 func TestDefinitions(t *testing.T) {
-	if err := datamodels.CheckDefinitions(); err != nil {
+	if err := earthscope.CheckDefinitions(); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join("..", "..", "pkg", "README.md"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	const open, closer = "```mermaid\n", "```"
-	text := string(data)
-	start := strings.Index(text, open)
-	if start < 0 {
-		t.Fatal("pkg/README.md: no mermaid block")
-	}
-	start += len(open)
-	end := strings.Index(text[start:], closer)
-	if end < 0 {
-		t.Fatal("pkg/README.md: unterminated mermaid block")
-	}
-	if got := text[start : start+end]; got != datamodels.SourcesMermaid() {
-		t.Error("pkg/README.md diagram is out of date; run go run ./dev/gen_readme")
+	// The README diagram is generated by dev/gen_readme, which has the
+	// renderer; -check exits 1 if the diagram is out of date.
+	cmd := exec.Command("go", "run", "./dev/gen_readme", "-check")
+	cmd.Dir = filepath.Join("..", "..")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Errorf("pkg/README.md diagram check: %v\n%s", err, out)
 	}
 }
 
 func TestIcebergLocal(t *testing.T) {
 	dir := t.TempDir()
 	testIceberg(t, "", func(ctx context.Context, opts ...iceberg.Option) (*iceberg.Iceberg, error) {
-		return iceberg.NewLocal(ctx, dir, datamodels.SFG, opts...)
+		return iceberg.NewLocal(ctx, dir, earthscope.SFG, opts...)
 	})
 }
 
@@ -296,7 +311,7 @@ func TestIcebergGlue(t *testing.T) {
 		t.Fatalf("SFG_DEV_WAREHOUSE %q is a bucket root; want a prefix such as %s", warehouse, defaultWarehouse)
 	}
 	testIceberg(t, devPrefix, func(ctx context.Context, opts ...iceberg.Option) (*iceberg.Iceberg, error) {
-		return iceberg.NewGlue(ctx, warehouse, datamodels.SFG,
+		return iceberg.NewGlue(ctx, warehouse, earthscope.SFG,
 			append([]iceberg.Option{iceberg.Region(region), iceberg.DatabasePrefix(devPrefix)}, opts...)...)
 	})
 }
@@ -332,13 +347,9 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 		if err != nil {
 			t.Fatalf("building the catalog: %v", err)
 		}
-		db, err := w.Catalog().Database(datamodels.GNSSA_L0.Name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.HasPrefix(db.Namespace(), prefix) {
+		if ns := w.Namespace(earthscope.GNSSA_L0.Name); !strings.HasPrefix(ns, prefix) {
 			w.Close()
-			t.Fatalf("catalog uses namespace %q, want a %s* database", db.Namespace(), prefix)
+			t.Fatalf("catalog uses namespace %q, want a %s* database", ns, prefix)
 		}
 		res, err := convert.Run(ctx, rdr, w, sel)
 		if err != nil {
@@ -360,7 +371,7 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := convert.Run(ctx, r, w, storage.Selection{Scope: scope, Tables: datamodels.GNSSA_L0.Refs()})
+		res, err := convert.Run(ctx, r, w, storage.Selection{Scope: scope, Tables: earthscope.GNSSA_L0.Refs()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -390,7 +401,7 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 		if p.rows.NumRows() == 0 {
 			continue
 		}
-		src, err := catalog.HashFile(p.fixture)
+		src, err := storage.HashFile(p.fixture)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -401,18 +412,14 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 	}
 	checked := 0
 	for _, name := range slices.Sorted(maps.Keys(last)) {
-		tbl, err := check.Catalog().TableOf(mustRef(t, name))
+		props, err := check.SnapshotProperties(ctx, mustRef(t, name))
 		if err != nil {
-			t.Fatal(err)
-		}
-		snap := tbl.Iceberg().CurrentSnapshot()
-		if snap == nil || snap.Summary == nil {
-			t.Errorf("%s: no current snapshot summary", name)
+			t.Errorf("%s: no current snapshot summary: %v", name, err)
 			continue
 		}
 		checked++
-		if got := snap.Summary.Properties[catalog.PropSourceSHA256]; got != last[name] {
-			t.Errorf("%s: snapshot %s = %q, want %q", name, catalog.PropSourceSHA256, got, last[name])
+		if got := props[storage.PropSourceSHA256]; got != last[name] {
+			t.Errorf("%s: snapshot %s = %q, want %q", name, storage.PropSourceSHA256, got, last[name])
 		}
 	}
 	if checked == 0 {
@@ -420,9 +427,9 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 	}
 }
 
-func mustRef(t *testing.T, name string) catalog.TableRef {
+func mustRef(t *testing.T, name string) schema.TableRef {
 	t.Helper()
-	ref, err := datamodels.SFG.Find(datamodels.GNSSA_L0.Name + "." + name)
+	ref, err := earthscope.SFG.Find(earthscope.GNSSA_L0.Name + "." + name)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -452,9 +459,9 @@ func csvCounts(t *testing.T, dir string) counts {
 		if len(recs) == 0 {
 			t.Fatalf("%s: no header", path)
 		}
-		col := slices.Index(recs[0], catalog.StreamEDIDName)
+		col := slices.Index(recs[0], schema.StreamEDID)
 		if col < 0 {
-			t.Fatalf("%s: no %s column", path, catalog.StreamEDIDName)
+			t.Fatalf("%s: no %s column", path, schema.StreamEDID)
 		}
 		for _, rec := range recs[1:] {
 			if c[table] == nil {
@@ -571,12 +578,12 @@ func TestRawToFilesPartialNoOutput(t *testing.T) {
 func TestIcebergExportNoRows(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	w, err := iceberg.NewLocal(ctx, dir, datamodels.SFG, iceberg.Create())
+	w, err := iceberg.NewLocal(ctx, dir, earthscope.SFG, iceberg.Create())
 	if err != nil {
 		t.Fatal(err)
 	}
 	w.Close()
-	r, err := iceberg.NewLocal(ctx, dir, datamodels.SFG)
+	r, err := iceberg.NewLocal(ctx, dir, earthscope.SFG)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -585,7 +592,7 @@ func TestIcebergExportNoRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sel := storage.Selection{Scope: edid.Scope{Network: "nomatch"}, Tables: datamodels.GNSSA_L0.Refs()}
+	sel := storage.Selection{Scope: edid.Scope{Network: "nomatch"}, Tables: earthscope.GNSSA_L0.Refs()}
 	res, err := convert.Run(ctx, r, fw, sel)
 	if err != nil {
 		t.Fatal(err)
@@ -639,7 +646,7 @@ func TestFilesToIceberg(t *testing.T) {
 				t.Fatal("the files Reader found no tables")
 			}
 			warehouse := t.TempDir()
-			iw, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG, iceberg.Create())
+			iw, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG, iceberg.Create())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -671,7 +678,7 @@ func TestFilesToIceberg(t *testing.T) {
 				checkCSVRINEX(t, warehouse)
 			}
 
-			ir, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+			ir, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -681,7 +688,7 @@ func TestFilesToIceberg(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err = convert.Run(ctx, ir, cw, storage.Selection{Scope: scope, Tables: datamodels.GNSSA_L0.Refs()})
+			res, err = convert.Run(ctx, ir, cw, storage.Selection{Scope: scope, Tables: earthscope.GNSSA_L0.Refs()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -741,12 +748,12 @@ func TestFilesReaderSelection(t *testing.T) {
 		return rows, cols
 	}
 	inspva := mustRef(t, "inspva")
-	if n, _ := read(storage.Selection{Scope: scope, Tables: append([]catalog.TableRef(nil), inspva)}); n != 132 {
+	if n, _ := read(storage.Selection{Scope: scope, Tables: append([]schema.TableRef(nil), inspva)}); n != 132 {
 		t.Errorf("inspva rows %d, want 132", n)
 	}
 	obs := mustRef(t, "gnss_observations")
-	one := storage.Selection{Scope: scope, Tables: append([]catalog.TableRef(nil), obs),
-		LogSources: []edid.LogSource{{FileType: "NOV770", Name: "RANGECMP5B_1"}}, Columns: []string{catalog.StreamEDIDName}}
+	one := storage.Selection{Scope: scope, Tables: append([]schema.TableRef(nil), obs),
+		LogSources: []edid.LogSource{{FileType: "NOV770", Name: "RANGECMP5B_1"}}, Columns: []string{schema.StreamEDID}}
 	if n, c := read(one); n != 2518 || c != 1 {
 		t.Errorf("RANGECMP5B_1: %d rows, %d columns; want 2518 rows, 1 column", n, c)
 	}
@@ -757,26 +764,27 @@ func TestFilesReaderSelection(t *testing.T) {
 
 // nov770Streams are the two NOV770 antenna streams of the fixture.
 var nov770Streams = []edid.LogSource{
-	{FileType: fileparse.FileTypeNOV770, Name: "RANGECMP5B"},
-	{FileType: fileparse.FileTypeNOV770, Name: "RANGECMP5B_1"},
+	{FileType: earthscope.FileTypeNOV770, Name: "RANGECMP5B"},
+	{FileType: earthscope.FileTypeNOV770, Name: "RANGECMP5B_1"},
 }
 
 // TestRINEXEpochsRoundTrip: the NOV770 fixture's epochs, flattened by
-// BuildGNSSObs and rebuilt by rinex.ToEpochs, equal the parsed epochs under
+// GNSSObsTable.Build and rebuilt by rinex.ToEpochs, equal the parsed epochs under
 // the table's rules (epochs and satellites without observations are not
 // stored; zero code, phase, doppler and SNR are stored as null and read back
 // as zero; only the loss-of-lock, half-cycle and BOC flags are stored).
 func TestRINEXEpochsRoundTrip(t *testing.T) {
 	for _, ls := range nov770Streams {
 		t.Run(ls.Name, func(t *testing.T) {
-			rows, err := nov770.ParseGNSSObs(fixturePath(fixtures[0]), ls)
+			res, err := nov770.Parse(fixturePath(fixtures[0]))
 			if err != nil {
 				t.Fatal(err)
 			}
+			rows := parseres.Rows[earthscope.GNSSObs](res, ls)
 			if len(rows) == 0 {
 				t.Fatalf("%s: the fixture parsed to no rows", ls)
 			}
-			tbl, err := datamodels.BuildGNSSObs(rows, scope)
+			tbl, err := earthscope.GNSSObsTable.Build(rows, scope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -921,7 +929,7 @@ func ingestNOV770(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := iceberg.NewLocal(ctx, dir, datamodels.SFG, iceberg.Create())
+	w, err := iceberg.NewLocal(ctx, dir, earthscope.SFG, iceberg.Create())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -938,7 +946,7 @@ func ingestNOV770(t *testing.T) string {
 // obsSelection selects the gnss_observations of scope, and of ls if it is
 // not all log sources.
 func obsSelection(ls edid.LogSource) storage.Selection {
-	sel := storage.Selection{Scope: scope, Tables: append([]catalog.TableRef(nil), datamodels.L0GNSSObs)}
+	sel := storage.Selection{Scope: scope, Tables: append([]schema.TableRef(nil), earthscope.L0GNSSObs)}
 	if !ls.IsAll() {
 		sel.LogSources = []edid.LogSource{ls}
 	}
@@ -971,7 +979,7 @@ func TestRINEXRawAndIcebergMatch(t *testing.T) {
 				t.Fatal("raw to RINEX wrote no file")
 			}
 
-			ir, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+			ir, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1016,14 +1024,14 @@ func TestRINEXTwoStreams(t *testing.T) {
 	warehouse := ingestNOV770(t)
 	open := map[string]func() storage.Reader{
 		"raw": func() storage.Reader {
-			rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(fileparse.FileTypeNOV770), raw.AsGiven())
+			rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(earthscope.FileTypeNOV770), raw.AsGiven())
 			if err != nil {
 				t.Fatal(err)
 			}
 			return rdr
 		},
 		"iceberg": func() storage.Reader {
-			ir, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+			ir, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1070,7 +1078,7 @@ func fixtureSHAs(t *testing.T) map[string][]string {
 		if p.rows.NumRows() == 0 {
 			continue
 		}
-		src, err := catalog.HashFile(p.fixture)
+		src, err := storage.HashFile(p.fixture)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1088,7 +1096,7 @@ func fixtureSHAs(t *testing.T) map[string][]string {
 func checkFilesProvenance(t *testing.T, warehouse string, format files.Format) {
 	t.Helper()
 	ctx := context.Background()
-	ir, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+	ir, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1098,28 +1106,23 @@ func checkFilesProvenance(t *testing.T, warehouse string, format files.Format) {
 		t.Fatal("no fixture parsed to rows")
 	}
 	for _, name := range slices.Sorted(maps.Keys(shas)) {
-		tbl, err := ir.Catalog().TableOf(mustRef(t, name))
+		props, err := ir.SnapshotProperties(ctx, mustRef(t, name))
 		if err != nil {
-			t.Fatal(err)
-		}
-		snap := tbl.Iceberg().CurrentSnapshot()
-		if snap == nil || snap.Summary == nil {
-			t.Errorf("%s: no current snapshot summary", name)
+			t.Errorf("%s: no current snapshot summary: %v", name, err)
 			continue
 		}
-		props := snap.Summary.Properties
-		got, ok := props[catalog.PropSourceSHA256]
+		got, ok := props[storage.PropSourceSHA256]
 		switch format {
 		case files.Parquet:
 			if !slices.Contains(shas[name], got) {
-				t.Errorf("%s: snapshot %s = %q, want the raw fixture's, one of %q", name, catalog.PropSourceSHA256, got, shas[name])
+				t.Errorf("%s: snapshot %s = %q, want the raw fixture's, one of %q", name, storage.PropSourceSHA256, got, shas[name])
 			}
 		case files.CSV:
 			if ok {
-				t.Errorf("%s: snapshot from CSV records %s = %q, want none", name, catalog.PropSourceSHA256, got)
+				t.Errorf("%s: snapshot from CSV records %s = %q, want none", name, storage.PropSourceSHA256, got)
 			}
-			if f, ok := props[catalog.PropSourceFile]; ok {
-				t.Errorf("%s: snapshot from CSV records %s = %q, want none", name, catalog.PropSourceFile, f)
+			if f, ok := props[storage.PropSourceFile]; ok {
+				t.Errorf("%s: snapshot from CSV records %s = %q, want none", name, storage.PropSourceFile, f)
 			}
 		}
 	}
@@ -1144,7 +1147,7 @@ func checkCSVRINEX(t *testing.T, warehouse string) {
 	if code := convert.ExitCode(res, nil); code != convert.ExitOK {
 		t.Fatalf("raw to RINEX: exit code %d, errors %+v", code, res.Errors)
 	}
-	ir, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+	ir, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1170,37 +1173,6 @@ func checkCSVRINEX(t *testing.T, warehouse string) {
 	if len(fromCSV) != len(fromRaw) {
 		t.Errorf("%d files from the CSV warehouse, %d from raw", len(fromCSV), len(fromRaw))
 	}
-}
-
-// streamRows counts the rows of tbl by stream_edid, scanning the whole table.
-func streamRows(t *testing.T, tbl *catalog.Table) map[string]int64 {
-	t.Helper()
-	ctx := context.Background()
-	filter, err := storage.Selection{Scope: scope}.Filter(tbl.Def())
-	if err != nil {
-		t.Fatal(err)
-	}
-	schema, batches, err := tbl.Scan(ctx, filter, []string{catalog.StreamEDIDName})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var recs []arrow.RecordBatch
-	for rec, err := range batches {
-		if err != nil {
-			t.Fatal(err)
-		}
-		recs = append(recs, rec)
-	}
-	all := array.NewTableFromRecords(schema, recs)
-	for _, r := range recs {
-		r.Release()
-	}
-	defer all.Release()
-	out, err := streamCounts(all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return out
 }
 
 // withTime is the first row of rows with its column col set to ts
@@ -1232,30 +1204,30 @@ func withTime(t *testing.T, rows arrow.Table, col string, ts arrow.Timestamp) ar
 	return array.NewTableFromRecords(rec.Schema(), []arrow.RecordBatch{out})
 }
 
-// TestReplaceRejectsInsaneTime: a Replace with a row timed in 1970 (a packet
-// with no time) fails with an error naming the stream, the column and the
-// time, and the stream's rows already in the table are left intact, rather
-// than the replace window widening back to 1970 and deleting them.
+// TestReplaceRejectsInsaneTime: an Iceberg Write (a Replace) of a row timed
+// in 1970 (a packet with no time) fails with an error naming the stream, the
+// column and the time, and the stream's rows already in the table are left
+// intact, rather than the replace window widening back to 1970 and deleting
+// them.
 func TestReplaceRejectsInsaneTime(t *testing.T) {
 	ctx := context.Background()
 	warehouse := ingestNOV770(t)
-	ice, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+	ice, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ice.Close()
-	tbl, err := ice.Catalog().TableOf(datamodels.L0GNSSObs)
+	before, err := ice.StreamRows(ctx, earthscope.L0GNSSObs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := streamRows(t, tbl)
 	if len(before) == 0 {
 		t.Fatal("the warehouse holds no gnss_observations rows")
 	}
 
 	var parsedRows arrow.Table
 	for _, p := range parseAll(t) {
-		if p.parser.Ref.Def.Name == datamodels.L0GNSSObs.Def.Name && p.rows.NumRows() > 0 {
+		if p.parser.Ref.Def.Name == earthscope.L0GNSSObs.Def.Name && p.rows.NumRows() > 0 {
 			parsedRows = p.rows
 			break
 		}
@@ -1263,7 +1235,7 @@ func TestReplaceRejectsInsaneTime(t *testing.T) {
 	if parsedRows == nil {
 		t.Fatal("no parsed gnss_observations rows")
 	}
-	col := tbl.Def().TimeColumn
+	col := earthscope.L0GNSSObs.Def.TimeColumn
 	for _, bad := range []arrow.Timestamp{0, arrow.Timestamp(time.Now().Add(48 * time.Hour).UnixMicro())} {
 		rows := withTime(t, parsedRows, col, bad)
 		stream := ""
@@ -1272,10 +1244,10 @@ func TestReplaceRejectsInsaneTime(t *testing.T) {
 				stream = s
 			}
 		}
-		_, err = tbl.Replace(ctx, rows)
+		_, err = ice.Write(ctx, storage.Batch{Ref: earthscope.L0GNSSObs, Table: rows})
 		rows.Release()
 		if err == nil {
-			t.Fatalf("Replace with %s = %v succeeded; want an error", col, time.UnixMicro(int64(bad)).UTC())
+			t.Fatalf("Write with %s = %v succeeded; want an error", col, time.UnixMicro(int64(bad)).UTC())
 		}
 		for _, want := range []string{stream, col, time.UnixMicro(int64(bad)).UTC().Format("2006-01-02")} {
 			if !strings.Contains(err.Error(), want) {
@@ -1285,17 +1257,17 @@ func TestReplaceRejectsInsaneTime(t *testing.T) {
 	}
 
 	// Reload, so the counts are of the catalog's current snapshot.
-	ice2, err := iceberg.NewLocal(ctx, warehouse, datamodels.SFG)
+	ice2, err := iceberg.NewLocal(ctx, warehouse, earthscope.SFG)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ice2.Close()
-	tbl2, err := ice2.Catalog().TableOf(datamodels.L0GNSSObs)
+	after, err := ice2.StreamRows(ctx, earthscope.L0GNSSObs)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after := streamRows(t, tbl2); !maps.Equal(after, before) {
-		t.Errorf("stream rows after the refused Replace %v, want %v", after, before)
+	if !maps.Equal(after, before) {
+		t.Errorf("stream rows after the refused Write %v, want %v", after, before)
 	}
 }
 
@@ -1307,7 +1279,7 @@ func dirFiles(t *testing.T, dir string) map[string]string {
 		if err != nil || d.IsDir() {
 			return err
 		}
-		src, err := catalog.HashFile(path)
+		src, err := storage.HashFile(path)
 		if err != nil {
 			return err
 		}
@@ -1340,7 +1312,7 @@ func TestWarehouseGuardLocal(t *testing.T) {
 	}
 	beforeA, beforeB := dirFiles(t, a), dirFiles(t, b)
 
-	_, err = iceberg.NewLocal(ctx, b, datamodels.SFG, iceberg.Create())
+	_, err = iceberg.NewLocal(ctx, b, earthscope.SFG, iceberg.Create())
 	if err == nil {
 		t.Fatal("building through warehouse B, whose tables are in A, succeeded; want the guard's error")
 	}
@@ -1360,7 +1332,7 @@ func TestWarehouseGuardLocal(t *testing.T) {
 	}
 
 	// Loading reads wherever the tables are; the guard is for building.
-	r, err := iceberg.NewLocal(ctx, b, datamodels.SFG)
+	r, err := iceberg.NewLocal(ctx, b, earthscope.SFG)
 	if err != nil {
 		t.Fatalf("loading through B: %v", err)
 	}
@@ -1368,10 +1340,446 @@ func TestWarehouseGuardLocal(t *testing.T) {
 	// The warehouse the tables live in builds as before, also given with a
 	// trailing slash.
 	for _, wh := range []string{a, a + "/"} {
-		w, err := iceberg.NewLocal(ctx, wh, datamodels.SFG, iceberg.Create())
+		w, err := iceberg.NewLocal(ctx, wh, earthscope.SFG, iceberg.Create())
 		if err != nil {
 			t.Fatalf("building through %s: %v", wh, err)
 		}
 		w.Close()
 	}
+}
+
+// compareGolden compares got with the golden file name; with -update it
+// writes the file instead.
+func compareGolden(t *testing.T, name, got string) {
+	t.Helper()
+	if *update {
+		if err := os.WriteFile(name, []byte(got), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatalf("%v (run with -update to create it)", err)
+	}
+	if string(want) == got {
+		return
+	}
+	g, w := strings.Split(got, "\n"), strings.Split(string(want), "\n")
+	var b strings.Builder
+	n := 0
+	for _, l := range g {
+		if !slices.Contains(w, l) && n < 20 {
+			fmt.Fprintf(&b, "\n  extra   %s", l)
+			n++
+		}
+	}
+	for _, l := range w {
+		if !slices.Contains(g, l) && n < 40 {
+			fmt.Fprintf(&b, "\n  missing %s", l)
+			n++
+		}
+	}
+	t.Errorf("%s differs from the output (run with -update only if the change is intended):%s", name, b.String())
+}
+
+func fmtBound(p *float64) string {
+	if p == nil {
+		return "-"
+	}
+	return strconv.FormatFloat(*p, 'g', -1, 64)
+}
+
+// TestSchemasGolden pins every table definition of earthscope.SFG: one block
+// per table (see the line formats below) compared with schemas.golden.
+//
+//	# <database.table>
+//	time <TimeColumn>
+//	sources <LogSource strings, sorted>
+//	<field id> <name> <type> <required> <doc>
+//	spec <field_id> <name> <source_id> <transform>
+//	sort <source_id> <direction> <null order>
+//	prop <k>=<v>                 (sorted)
+//	check <column> <Ge> <Le> <Gt> <Lt> <IsIn>   (sorted by column; - is unset)
+func TestSchemasGolden(t *testing.T) {
+	var b strings.Builder
+	for _, ref := range earthscope.SFG.Refs() {
+		def := ref.Def
+		fmt.Fprintf(&b, "# %s\n", ref)
+		fmt.Fprintf(&b, "time %s\n", def.TimeColumn)
+		var srcs []string
+		for _, s := range def.Sources {
+			srcs = append(srcs, s.String())
+		}
+		slices.Sort(srcs)
+		fmt.Fprintf(&b, "sources %s\n", strings.Join(srcs, " "))
+
+		sc, err := def.IcebergSchema()
+		if err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		for _, f := range sc.Fields() {
+			fmt.Fprintf(&b, "%d %s %s %t %s\n", f.ID, f.Name, f.Type, f.Required, f.Doc)
+		}
+		spec, err := def.PartitionSpec()
+		if err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		for _, f := range spec.Fields() {
+			fmt.Fprintf(&b, "spec %d %s %d %s\n", f.FieldID, f.Name, f.SourceID(), f.Transform)
+		}
+		order, err := def.SortOrder()
+		if err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		for _, f := range order.Fields() {
+			fmt.Fprintf(&b, "sort %d %s %s\n", f.SourceIDs, f.Direction, f.NullOrder)
+		}
+		props, err := def.Properties()
+		if err != nil {
+			t.Fatalf("%s: %v", ref, err)
+		}
+		for _, k := range slices.Sorted(maps.Keys(props)) {
+			fmt.Fprintf(&b, "prop %s=%s\n", k, props[k])
+		}
+		for _, col := range slices.Sorted(maps.Keys(def.Checks)) {
+			c := def.Checks[col]
+			in := "-"
+			if c.IsIn != nil {
+				in = strings.Join(c.IsIn, "|")
+			}
+			fmt.Fprintf(&b, "check %s %s %s %s %s %s\n", col, fmtBound(c.Ge), fmtBound(c.Le), fmtBound(c.Gt), fmtBound(c.Lt), in)
+		}
+	}
+	compareGolden(t, "schemas.golden", b.String())
+}
+
+// TestDefineRejects checks that schema.Define panics on a bad table struct,
+// naming the table, the offending field and the reason.
+func TestDefineRejects(t *testing.T) {
+	type noCol struct {
+		schema.Row
+		Lat float64
+	}
+	type int64Field struct {
+		schema.Row
+		Count int64 `col:"count"`
+	}
+	type badCheck struct {
+		schema.Row
+		Lat float64 `col:"lat" check:"0..x"`
+	}
+	type noRow struct {
+		Lat float64 `col:"lat"`
+	}
+	type boolBounds struct {
+		schema.Row
+		Valid bool `col:"valid" check:"0..1"`
+	}
+	type nullableTime struct {
+		schema.Row
+		When *time.Time `col:"when"`
+	}
+	for _, c := range []struct {
+		table, field, reason string
+		define               func(name string)
+	}{
+		{"no_col", "Lat", "no col tag", func(name string) { schema.Define[noCol](name, "doc") }},
+		{"int64_field", "Count", "unsupported type int64", func(name string) { schema.Define[int64Field](name, "doc") }},
+		{"bad_check", "Lat", "invalid syntax", func(name string) { schema.Define[badCheck](name, "doc") }},
+		{"no_row", "schema.Row", "does not embed", func(name string) { schema.Define[noRow](name, "doc") }},
+		{"bool_bounds", "Valid", "does not apply to bool", func(name string) { schema.Define[boolBounds](name, "doc") }},
+		{"nullable_time", "When", "not a required time.Time", func(name string) {
+			schema.Define[nullableTime](name, "doc", schema.Time("when"))
+		}},
+	} {
+		t.Run(c.table, func(t *testing.T) {
+			defer func() {
+				r := recover()
+				if r == nil {
+					t.Fatalf("Define(%s) did not panic", c.table)
+				}
+				msg := fmt.Sprint(r)
+				for _, want := range []string{c.table, c.field, c.reason} {
+					if !strings.Contains(msg, want) {
+						t.Errorf("panic %q does not contain %q", msg, want)
+					}
+				}
+			}()
+			c.define(c.table)
+		})
+	}
+}
+
+// digestLines parses path with every parser of its file type and returns the
+// golden lines (see TestTableDigests). A file of no known type gives none.
+func digestLines(t *testing.T, path string) []string {
+	t.Helper()
+	base := filepath.Base(path)
+	var out []string
+	parsers, err := fileparse.For(path)
+	if err != nil && !errors.Is(err, fileparse.ErrUnknownFileType) {
+		t.Fatalf("%s: %v", base, err)
+	}
+	for _, p := range parsers {
+		table := p.Ref.Def.Name
+		rows, err := p.Parse(path, edid.AllLogSources, scope)
+		if err != nil {
+			msg := strings.ReplaceAll(err.Error(), path, base)
+			msg = strings.ReplaceAll(msg, filepath.Dir(path)+string(filepath.Separator), "")
+			out = append(out, fmt.Sprintf("%s ERROR %s %s", table, base, msg))
+			continue
+		}
+		lines, err := tableDigest(table, base, rows)
+		rows.Release()
+		if err != nil {
+			t.Fatalf("%s: %s: %v", base, table, err)
+		}
+		out = append(out, lines...)
+	}
+	// Sorted, so the golden does not depend on the parser registry's order.
+	slices.Sort(out)
+	return out
+}
+
+// volatileColumns are columns filled from the wall clock at parse time
+// (gnss_observations.write_time); their cells are left out of the hash.
+var volatileColumns = map[string]bool{"write_time": true}
+
+// tableDigest is one golden line per stream_edid of rows, sorted by stream,
+// or one EMPTY line when rows has no rows.
+func tableDigest(table, base string, rows arrow.Table) ([]string, error) {
+	if rows.NumRows() == 0 {
+		return []string{fmt.Sprintf("%s EMPTY %s", table, base)}, nil
+	}
+	sc := rows.Schema()
+	idx := sc.FieldIndices(schema.StreamEDID)
+	if len(idx) != 1 {
+		return nil, fmt.Errorf("want one %s column, have %d", schema.StreamEDID, len(idx))
+	}
+	var header strings.Builder
+	for i, f := range sc.Fields() {
+		if i > 0 {
+			header.WriteByte('\x1f')
+		}
+		header.WriteString(f.Name + ":" + f.Type.String())
+	}
+	header.WriteByte('\n')
+	type stream struct {
+		h interface {
+			Write([]byte) (int, error)
+			Sum([]byte) []byte
+		}
+		n int64
+	}
+	streams := map[string]*stream{}
+	rdr := array.NewTableReader(rows, -1)
+	defer rdr.Release()
+	for rdr.Next() {
+		rec := rdr.RecordBatch()
+		col, ok := rec.Column(idx[0]).(*array.String)
+		if !ok {
+			return nil, fmt.Errorf("%s is not a string column", schema.StreamEDID)
+		}
+		for r := range int(rec.NumRows()) {
+			name := ""
+			if !col.IsNull(r) {
+				name = col.Value(r)
+			}
+			s := streams[name]
+			if s == nil {
+				s = &stream{h: sha256.New()}
+				s.h.Write([]byte(header.String()))
+				streams[name] = s
+			}
+			var line strings.Builder
+			for c := range int(rec.NumCols()) {
+				if c > 0 {
+					line.WriteByte('\x1f')
+				}
+				if a := rec.Column(c); a.IsNull(r) {
+					line.WriteString("\x00NULL")
+				} else if volatileColumns[sc.Field(c).Name] {
+					line.WriteString("\x00VOLATILE")
+				} else {
+					line.WriteString(a.ValueStr(r))
+				}
+			}
+			line.WriteByte('\n')
+			s.h.Write([]byte(line.String()))
+			s.n++
+		}
+	}
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(streams)) {
+		s := streams[name]
+		out = append(out, fmt.Sprintf("%s %s %d %s", table, name, s.n, hex.EncodeToString(s.h.Sum(nil))))
+	}
+	return out, nil
+}
+
+// TestTableDigests pins the content of every parsed table. Each fixture is
+// parsed with every parser of its file type (all log sources, the test
+// scope); the golden has one line per table and stream_edid:
+//
+//	<table> <stream_edid> <rows> <sha256>
+//
+// The hash covers "name:type" of each column in schema order (joined by
+// 0x1f, ended by a newline), then each row of the stream in table order,
+// cells rendered with ValueStr (null as 0x00 NULL), joined by 0x1f and ended
+// by a newline. The cells of volatileColumns (write_time, the parse-time wall
+// clock) are replaced by a fixed marker when not null. A parser that returns an error gives
+//
+//	<table> ERROR <file base> <error text>
+//
+// and one that returns no rows gives
+//
+//	<table> EMPTY <file base>
+//
+// so today's failures and empty results are pinned too. A file type with no
+// parser gives nothing. With SFG_SAMPLE_RAW set (a directory of raw files),
+// the files of sampleFiles are checked the same way against
+// digests_sample.golden.
+func TestTableDigests(t *testing.T) {
+	var lines []string
+	for _, name := range fixtures {
+		path := fixturePath(name)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("fixture: %v", err)
+		}
+		lines = append(lines, digestLines(t, path)...)
+	}
+	compareGolden(t, "digests.golden", strings.Join(lines, "\n")+"\n")
+	t.Run("sample", testTableDigestsSample)
+}
+
+func testTableDigestsSample(t *testing.T) {
+	dir := os.Getenv("SFG_SAMPLE_RAW")
+	if dir == "" {
+		t.Skip("set SFG_SAMPLE_RAW to a directory of raw files to check the sample digests")
+	}
+	var lines []string
+	for _, name := range sampleFiles {
+		path := filepath.Join(dir, name)
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("sample file %s: %v", name, err)
+		}
+		lines = append(lines, digestLines(t, path)...)
+	}
+	compareGolden(t, "digests_sample.golden", strings.Join(lines, "\n")+"\n")
+}
+
+// TestRinexQCGolden: `sfg rnxqc` on the RINEX file written for the NOV770
+// RANGECMP5B stream of the fixture prints dev/verify/rnxqc.golden. The
+// temporary directory in the "Reading" and "Report saved" lines is replaced
+// by "<DIR>".
+func TestRinexQCGolden(t *testing.T) {
+	ctx := context.Background()
+	ls := nov770Streams[0]
+	rnxDir := t.TempDir()
+	rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(ls.FileType), raw.AsGiven())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := convert.Run(ctx, rdr, rinex.NewWriter(rnxDir, rinexSettings(t), 0), obsSelection(ls))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := convert.ExitCode(res, nil); code != convert.ExitOK {
+		t.Fatalf("raw to RINEX: exit code %d, errors %+v", code, res.Errors)
+	}
+	paths, err := filepath.Glob(filepath.Join(rnxDir, "*.rnx"))
+	if err != nil || len(paths) != 1 {
+		t.Fatalf("RINEX files %v (%v), want exactly one", paths, err)
+	}
+
+	bin := filepath.Join(t.TempDir(), "sfg")
+	build := exec.Command("go", "build", "-o", bin, "./cmd/sfg")
+	build.Dir = filepath.Join("..", "..")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("building sfg: %v\n%s", err, out)
+	}
+	cmd := exec.Command(bin, "rnxqc", paths[0])
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		t.Fatalf("sfg rnxqc: %v\n%s", err, stderr.String())
+	}
+	got := strings.ReplaceAll(stdout.String(), rnxDir, "<DIR>")
+	compareGolden(t, "rnxqc.golden", got)
+}
+
+// TestLayerImports enforces the layer rules of ARCHITECTURE.md on the
+// packages' real imports (go list), each rule reported on its own.
+func TestLayerImports(t *testing.T) {
+	const (
+		mod            = "github.com/EarthScope/earthscope-sfg-tools/src/go/"
+		pkgs           = mod + "pkg/"
+		iceberg        = pkgs + "storage/iceberg"
+		icebergCatalog = iceberg + "/internal/catalog"
+	)
+	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
+	cmd.Dir = filepath.Join("..", "..")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	imports := map[string][]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		f := strings.Fields(line)
+		imports[f[0]] = f[1:]
+	}
+	if len(imports) == 0 {
+		t.Fatal("go list returned no packages")
+	}
+	// under reports whether path is dir or inside it.
+	under := func(path, dir string) bool { return path == dir || strings.HasPrefix(path, dir+"/") }
+	anyUnder := func(path string, dirs ...string) bool {
+		for _, d := range dirs {
+			if under(path, d) {
+				return true
+			}
+		}
+		return false
+	}
+	// forbid fails once per offending (package, import) when bad(pkg, imp).
+	forbid := func(rule string, applies func(pkg string) bool, bad func(imp string) bool) {
+		for _, pkg := range slices.Sorted(maps.Keys(imports)) {
+			if !applies(pkg) {
+				continue
+			}
+			for _, imp := range imports[pkg] {
+				if bad(imp) {
+					t.Errorf("%s: %s imports %s", rule, strings.TrimPrefix(pkg, mod), imp)
+				}
+			}
+		}
+	}
+	isRepo := func(imp string) bool { return strings.HasPrefix(imp, mod) }
+	isIcebergGo := func(imp string) bool {
+		return anyUnder(imp, "github.com/apache/iceberg-go/catalog", "github.com/apache/iceberg-go/table")
+	}
+
+	forbid("schema imports only edid of the repo",
+		func(p string) bool { return p == pkgs+"schema" },
+		func(i string) bool { return isRepo(i) && i != pkgs+"edid" })
+	forbid("earthscope stays declarations",
+		func(p string) bool { return p == pkgs+"earthscope" },
+		func(i string) bool {
+			return anyUnder(i, pkgs+"storage", pkgs+"fileparse", pkgs+"convert", icebergCatalog) || isIcebergGo(i)
+		})
+	forbid("format packages return rows, not Arrow or storage",
+		func(p string) bool { return strings.HasPrefix(p, pkgs+"fileparse/") },
+		func(i string) bool { return anyUnder(i, "github.com/apache/arrow-go", pkgs+"storage") })
+	forbid("only storage/iceberg reaches iceberg-go catalogs and tables (schema may use table)",
+		func(p string) bool { return !anyUnder(p, iceberg) && p != pkgs+"schema" },
+		isIcebergGo)
+	forbid("schema may use iceberg-go/table but not its catalog",
+		func(p string) bool { return p == pkgs+"schema" },
+		func(i string) bool { return under(i, "github.com/apache/iceberg-go/catalog") })
+	forbid("convert imports only the storage interfaces",
+		func(p string) bool { return p == pkgs+"convert" },
+		func(i string) bool {
+			return anyUnder(i, pkgs+"storage/raw", pkgs+"storage/files", pkgs+"storage/rinex", iceberg, pkgs+"fileparse", pkgs+"earthscope")
+		})
 }

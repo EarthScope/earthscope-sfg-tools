@@ -18,14 +18,14 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
 // Reader reads the layout the Writer produces, <dir>/<database>/<table>/
 // <name>.<ext>, one Batch per file. A directory <database>/<table> that
-// names no table of datamodels.SFG is logged and ignored.
+// names no table of earthscope.SFG is logged and ignored.
 //
 // A CSV is typed by its table's Arrow schema (TableDef.ArrowSchema), so
 // timestamps, floats and nulls come back as they were written; its header
@@ -45,7 +45,7 @@ import (
 type Reader struct {
 	dir    string
 	format Format
-	tables []catalog.TableRef
+	tables []schema.TableRef
 }
 
 // NewReader makes a Reader of the format files under dir. Only CSV and
@@ -80,7 +80,7 @@ func NewReader(dir string, format Format) (*Reader, error) {
 			if !tb.IsDir() {
 				continue
 			}
-			ref, err := datamodels.SFG.Find(db.Name() + "." + tb.Name())
+			ref, err := earthscope.SFG.Find(db.Name() + "." + tb.Name())
 			if err != nil {
 				slog.Warn("ignoring a directory that is not a table", "path", filepath.Join(dir, db.Name(), tb.Name()), "error", err)
 				continue
@@ -94,10 +94,10 @@ func NewReader(dir string, format Format) (*Reader, error) {
 }
 
 // Tables are the tables with at least one file of the Reader's format.
-func (r *Reader) Tables() []catalog.TableRef { return slices.Clone(r.tables) }
+func (r *Reader) Tables() []schema.TableRef { return slices.Clone(r.tables) }
 
 // filesOf are the files of ref's directory in the Reader's format, sorted.
-func (r *Reader) filesOf(ref catalog.TableRef) []string {
+func (r *Reader) filesOf(ref schema.TableRef) []string {
 	paths, _ := filepath.Glob(filepath.Join(r.dir, ref.Database, ref.Def.Name, "*."+r.format.Ext()))
 	slices.Sort(paths)
 	return paths
@@ -143,7 +143,7 @@ func (r *Reader) Read(ctx context.Context, sel storage.Selection, yield func(sto
 }
 
 // readFile reads one file into a Batch, whose Err is set on failure.
-func (r *Reader) readFile(ctx context.Context, ref catalog.TableRef, path string, columns []string, match func(string) bool) storage.Batch {
+func (r *Reader) readFile(ctx context.Context, ref schema.TableRef, path string, columns []string, match func(string) bool) storage.Batch {
 	b := storage.Batch{Ref: ref}
 	fail := func(err error) storage.Batch {
 		b.Err = fmt.Errorf("%s: %w", path, err)
@@ -172,7 +172,7 @@ func (r *Reader) readFile(ctx context.Context, ref catalog.TableRef, path string
 // readCSV reads a CSV written by the Writer, typed by def's Arrow schema.
 // Columns in the header are read in the header's order; any column of the
 // schema may be absent.
-func readCSV(path string, def catalog.TableDef) (arrow.Table, error) {
+func readCSV(path string, def schema.TableDef) (arrow.Table, error) {
 	full, err := def.ArrowSchema()
 	if err != nil {
 		return nil, err
@@ -232,14 +232,14 @@ func csvHeader(f *os.File) ([]string, error) {
 
 // readParquet reads a whole Parquet file as written by the Writer, and the
 // one raw file it records as its source (nil if none, or several).
-func readParquet(ctx context.Context, path string) (arrow.Table, *catalog.SourceFile, error) {
+func readParquet(ctx context.Context, path string) (arrow.Table, *storage.SourceFile, error) {
 	pf, err := file.OpenParquetFile(path, false)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer pf.Close()
 	kv := pf.MetaData().KeyValueMetadata()
-	srcs, err := catalog.SourcesOf(func(key string) (string, bool) {
+	srcs, err := storage.SourcesOf(func(key string) (string, bool) {
 		v := kv.FindValue(key)
 		if v == nil {
 			return "", false
@@ -249,7 +249,7 @@ func readParquet(ctx context.Context, path string) (arrow.Table, *catalog.Source
 	if err != nil {
 		return nil, nil, err
 	}
-	var src *catalog.SourceFile
+	var src *storage.SourceFile
 	if len(srcs) == 1 {
 		src = &srcs[0]
 	}
@@ -266,13 +266,13 @@ func readParquet(ctx context.Context, path string) (arrow.Table, *catalog.Source
 // releases tbl and returns the new table.
 func filterTable(ctx context.Context, tbl arrow.Table, match func(string) bool, columns []string) (arrow.Table, error) {
 	defer tbl.Release()
-	if idx := tbl.Schema().FieldIndices(catalog.StreamEDIDName); len(idx) == 1 && tbl.NumRows() > 0 {
+	if idx := tbl.Schema().FieldIndices(schema.StreamEDID); len(idx) == 1 && tbl.NumRows() > 0 {
 		var mask []bool
 		keep := 0
 		for _, chunk := range tbl.Column(idx[0]).Data().Chunks() {
 			col, ok := chunk.(*array.String)
 			if !ok {
-				return nil, fmt.Errorf("%s is not a string column", catalog.StreamEDIDName)
+				return nil, fmt.Errorf("%s is not a string column", schema.StreamEDID)
 			}
 			for i := range col.Len() {
 				m := col.IsValid(i) && match(col.Value(i))

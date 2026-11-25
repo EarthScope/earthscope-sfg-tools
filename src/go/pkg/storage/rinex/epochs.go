@@ -16,8 +16,8 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/gnss"
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // ErrMultipleStreams is the error of rows from more than one stream: a RINEX
@@ -28,7 +28,7 @@ var ErrMultipleStreams = errors.New("more than one gnss_observations stream")
 
 // obsColumns are the gnss_observations columns ToEpochs reads.
 var obsColumns = []string{
-	catalog.StreamEDIDName, "time_gpst", "time_sub_us_ps", "clock_offset", "constellation",
+	schema.StreamEDID, "time_gpst", "time_sub_us_ps", "clock_offset", "constellation",
 	"satellite_id", "signal", "code", "phase", "doppler", "snr", "loss_of_lock",
 	"half_cycle_ambiguity", "boc_tracking", "lock_time", "epoch_flag", "fcn",
 }
@@ -39,7 +39,7 @@ type strCol interface {
 	Value(int) string
 }
 
-// ToEpochs is the inverse of datamodels.BuildGNSSObs: it groups the rows of a
+// ToEpochs is the inverse of earthscope.GNSSObsTable.Build: it groups the rows of a
 // gnss_observations table back into epochs, in time order, and returns the
 // one stream_edid they all carry ("" and no epochs for a table with no rows).
 // Rows of more than one stream are an error wrapping ErrMultipleStreams that
@@ -54,7 +54,7 @@ type strCol interface {
 // where true, lock_time is kept when not null, and a GLONASS satellite's
 // frequency channel is fcn when not null and unknown otherwise.
 //
-// What BuildGNSSObs does not store is not restored: epochs and satellites
+// What buildGNSSObs (package earthscope) does not store is not restored: epochs and satellites
 // without observations, the epoch clock-steering, external-clock and
 // smoothing indicators (folded into the flags it wrote), the Event, antenna
 // index and SSI. The range-indicator upper bound of the lock time is
@@ -100,7 +100,7 @@ func ToEpochs(t arrow.Table) (streamEDID string, epochs []observation.Epoch, err
 			name string
 			dst  any
 		}{
-			{catalog.StreamEDIDName, &edidCol}, {"constellation", &constCol}, {"signal", &sigCol},
+			{schema.StreamEDID, &edidCol}, {"constellation", &constCol}, {"signal", &sigCol},
 			{"time_gpst", &gpst}, {"time_sub_us_ps", &sub}, {"satellite_id", &satID},
 			{"epoch_flag", &epochFlag}, {"fcn", &fcn}, {"clock_offset", &clock}, {"code", &code},
 			{"phase", &phase}, {"doppler", &doppler}, {"snr", &snr}, {"lock_time", &lock},
@@ -126,7 +126,7 @@ func ToEpochs(t arrow.Table) (streamEDID string, epochs []observation.Epoch, err
 
 		for i := range int(rec.NumRows()) {
 			if gpst.IsNull(i) || edidCol.IsNull(i) {
-				return "", nil, fmt.Errorf("gnss_observations row %d: null %s or time_gpst", i, catalog.StreamEDIDName)
+				return "", nil, fmt.Errorf("gnss_observations row %d: null %s or time_gpst", i, schema.StreamEDID)
 			}
 			stream := edidCol.Value(i)
 			switch {
@@ -221,7 +221,7 @@ func ToEpochs(t arrow.Table) (streamEDID string, epochs []observation.Epoch, err
 //   - RANGECMPB*: a 21-bit counter in 1/32 s that saturates at 2097151, an
 //     open-ended lower bound.
 //
-// RANGEA sources (NOV000, NVA, QCPIN) carry exact lock times and are left
+// RANGEA sources (NOV000, QCPIN) carry exact lock times and are left
 // alone. The allowlist is explicit: RANGEA is exact; RANGECMPB* and
 // RANGECMP5B* are bounded; any other source, or an EDID that cannot be
 // split, is left exact and logged with a warning once per stream. A lock

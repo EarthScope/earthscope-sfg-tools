@@ -10,7 +10,7 @@ Log sources that the code declares but the SLT1 campaign doesn't contain are mar
 
 ## Matrix
 
-Rows are file types and columns are log sources. The same kind of stream has the same log source whichever file type it comes from (`datamodels.LogINTGRPLY`, `LogAHRS`, `LogGNSSINS`, `LogGNSSPSEUDO`): **INTG-RPLY** interrogations paired with their replies, **AHRS** attitude, **GNSSINS** antenna positions from an INS solution, **GNSSPSEUDO** single-antenna pseudorange fixes with no INS. A cell holds the Level 0 table the log source feeds, `·` if the file type contains that log source but nothing parses it, and is empty if the file type doesn't have that log source.
+Rows are file types and columns are log sources. The same kind of stream has the same log source whichever file type it comes from (`earthscope.LogINTGRPLY`, `LogAHRS`, `LogGNSSINS`, `LogGNSSPSEUDO`): **INTG-RPLY** interrogations paired with their replies, **AHRS** attitude, **GNSSINS** antenna positions from an INS solution, **GNSSPSEUDO** single-antenna pseudorange fixes with no INS. A cell holds the Level 0 table the log source feeds, `·` if the file type contains that log source but nothing parses it, and is empty if the file type doesn't have that log source.
 
 Table codes: **PVA** inspva · **STD** insstdev · **OBS** gnss_observations · **POS** gnss_antenna_positions · **ATT** attitude_ahrs · **TT** travel_times · **SV** sound_speed · **SAT** gnss_satellites_in_view · **DOP** gnss_dop · **COG** gnss_course_speed · **INT** transceiver_interrogations · **RNG** transceiver_ranges · **SET** transceiver_settings.
 
@@ -18,7 +18,6 @@ Table codes: **PVA** inspva · **STD** insstdev · **OBS** gnss_observations · 
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | NOV000 | PVA | STD | OBS | · | | | | | | | | | | | | | | | | | | | | | | | | | | | | |
 | NOV770 | | | | | OBS | OBS | OBS | OBS | · | · | · | | | | | | | | | | | | | | | | | | | | | |
-| NVA | PVA | STD | OBS | | | | | | | | | | | | | | | | | | | | | | | | | | | | | |
 | DFOP00 | PVA | | | | | | | | | | | TT | · | · | | · | · | | | | | | | | | | | | | | | |
 | QCPIN | | | OBS | | | | | | | | | TT | ATT | POS | | | | | | | | | | | | | | | | | | |
 | AHRS00 | | | | | | | | | | | | | ATT | | | | | | | | | | | | | | | | | | | |
@@ -41,10 +40,6 @@ Table codes: **PVA** inspva · **STD** insstdev · **OBS** gnss_observations · 
 
 Long logs span several GPSA packets. The payloads that start mid-message (`,0.`, `-12…`) are continuation chunks, not separate log sources.
 
-### NVA — plain NovAtel ASCII logs
-
-Bare NovAtel ASCII logs as a receiver writes them, without Sonardyne's GPSA framing. Same logs and tables as NOV000 (INSPVAA → inspva, INSSTDEVA → insstdev, RANGEA → gnss_observations), read by the same scanner without the GPSA reassembly. There is no file-name pattern for it: give the type explicitly (e.g. `sfg rinex --type NVA`). No sample file was in the survey above.
-
 ### NOV770 — NovAtel binary logs (`*NOV770.raw`)
 
 | Log source | Records | Table | Notes |
@@ -55,7 +50,7 @@ Bare NovAtel ASCII logs as a receiver writes them, without Sonardyne's GPSA fram
 | RAWEPHEMB | GPS raw ephemeris (ID 41) | — | **unparsed**; navigation data, no Level 0 table |
 | GLOEPHEMERIS | GLONASS ephemeris (ID 723) | — | **unparsed**; navigation data |
 
-The `_1` suffix is the antenna from each message's measurement source; see `datamodels.LogSource`. The survey script also found about a dozen single matches of the NovAtel sync bytes inside payloads; those are false positives, not log sources.
+The `_1` suffix is the antenna from each message's measurement source; see `edid.LogSource`. The survey script also found about a dozen single matches of the NovAtel sync bytes inside payloads; those are false positives, not log sources.
 
 The raw folder also holds RINEX 3.04 conversions of one NOV770 file (`.26O/.26N/.26G/.26L/.26F/.26I/.26Q`, plus a `Summary_*.txt`) in a subfolder. Those are converter output, not raw data.
 

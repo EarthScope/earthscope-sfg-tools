@@ -120,7 +120,7 @@ This replaces `level0 ingest`, with scope and file types now given explicitly.
 
 Status 2026-11-02: sources now hand sinks *groups* (`convert.Group`: an Arrow table plus the file it came from) instead of record batches. A raw source makes one group per parsed file; the Iceberg sink appends each group as one snapshot (`catalog.Append`), so replace-on-append works per file as `level0 ingest` did, and the snapshot summary records the source file and its SHA-256 (`catalog.WithSource`, which ingest never used). The sink creates every table it's handed, even one with no rows. `--sink-catalog sql|glue` is required; `--table-format` is rejected. Iceberg → Iceberg is a usage error until Phase 4. Unlike `level0 ingest`, there's no default set of file types: `--source-type` lists them. `outputs[].rows` counts rows appended, before the one-row file-boundary replacements.
 
-Real-data check: GCC1 2025_A_1126, 146 files of NOV000, NOV770, TCVR00, DFOP00, AHRS00, GNSS00 and CTD, into a fresh local SQL warehouse in 10 min, exit 0, no failed files. All 17 streams in the 13 Level 0 tables match the Glue test catalog row for row (compared through `sfg convert --columns stream_edid,<time column>` on both sides), e.g. NOV770 RANGECMPB 157,811,451 and NOV000 RANGEA 61,772,142. Peak RSS was 35 GB; earlier `level0 ingest` runs in this session peaked at 14–24 GB, so memory under Append is a standing issue for Phase 10's `-j`, not new here.
+Real-data check: GCC1 2025_A_1126, 146 files of NOV000, NOV770, TCVR00, DFOP00, AHRS00, GNSS00 and CTD, into a fresh local SQL warehouse in 10 min, exit 0, no failed files. All 17 streams in the 13 Level 0 tables match the Glue test catalog row for row (compared through `sfg convert --columns stream_edid,<time column>` on both sides), e.g. NOV770 RANGECMPB 157,811,451 and NOV000 RANGEA 61,772,142. Peak RSS was 35 GB; earlier `level0 ingest` runs in this session peaked at 14–24 GB, so memory under Append is a standing issue for Phase 9's `-j`, not new here.
 
 `pkg/sink` is now used by no command (`sink.Iceberg` was only `level0 ingest`'s); it can be removed separately.
 
@@ -224,23 +224,7 @@ The raw source feeding the RINEX sink through the Level 0 parsers. The antenna i
 
 ---
 
-## Phase 8: `NVA` raw type
-
-**User stories**: 28
-
-### What to build
-
-A raw type for bare NovAtel ASCII logs: RANGEA, plus INSPVAA and INSSTDEVA where present, parsed into the existing Level 0 tables. It works with every sink. Once parity is shown, `nova2rnx` is removed.
-
-### Acceptance criteria
-
-- [ ] `NVA` → files gives the expected rows for each log.
-- [ ] Parity with `nova2rnx` on a fixture: same epochs and observations.
-- [ ] `nova2rnx` is gone.
-
----
-
-## Phase 9: `sfg ls`
+## Phase 8: `sfg ls`
 
 **User stories**: 48
 
@@ -256,7 +240,7 @@ A raw type for bare NovAtel ASCII logs: RANGEA, plus INSPVAA and INSSTDEVA where
 
 ---
 
-## Phase 10: Run controls and `qc`
+## Phase 9: Run controls and `qc`
 
 **User stories**: 43–45
 

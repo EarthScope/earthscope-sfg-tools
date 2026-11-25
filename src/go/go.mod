@@ -3,13 +3,11 @@ go 1.26.0
 require (
 	github.com/apache/arrow-go/v18 v18.8.0
 	github.com/apache/iceberg-go v0.7.0
-	github.com/joho/godotenv v1.5.1
-	github.com/labstack/gommon v0.4.2
-	github.com/sirupsen/logrus v1.9.4
 	github.com/spf13/cobra v1.10.2
+	github.com/spf13/pflag v1.0.10
 	github.com/uptrace/bun/driver/sqliteshim v1.3.0
-	gitlab.com/earthscope/gnsstools v0.117.0
-	gitlab.com/earthscope/gnsstools/geodata v0.117.0
+	gitlab.com/earthscope/gnsstools v0.139.0
+	gitlab.com/earthscope/gnsstools/geodata v0.139.0
 )
 
 require (
@@ -101,7 +99,6 @@ require (
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect
 	github.com/puzpuzpuz/xsync/v3 v3.5.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
-	github.com/spf13/pflag v1.0.10 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.7.0 // indirect
 	github.com/stretchr/objx v0.5.3 // indirect
 	github.com/stretchr/testify v1.12.1 // indirect
@@ -119,8 +116,6 @@ require (
 	github.com/uptrace/bun/dialect/pgdialect v1.2.18 // indirect
 	github.com/uptrace/bun/dialect/sqlitedialect v1.2.18 // indirect
 	github.com/uptrace/bun/extra/bundebug v1.2.18 // indirect
-	github.com/valyala/bytebufferpool v1.0.0 // indirect
-	github.com/valyala/fasttemplate v1.2.2 // indirect
 	github.com/vmihailenco/msgpack/v5 v5.4.1 // indirect
 	github.com/vmihailenco/tagparser/v2 v2.0.0 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
@@ -159,4 +154,6 @@ require (
 	modernc.org/sqlite v1.57.0 // indirect
 )
 
-module github.com/EarthScope/es_sfgtools/src/golangtools
+module github.com/EarthScope/earthscope-sfg-tools/src/go
+
+replace gitlab.com/earthscope/gnsstools/geodata => ../../../../gnsstools-export-obs/geodata

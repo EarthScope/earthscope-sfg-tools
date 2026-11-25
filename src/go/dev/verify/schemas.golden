@@ -1,0 +1,445 @@
+# gnssa_l0.travel_times
+time T_transmit
+sources DFOP00.INTG-RPLY QCPIN.INTG-RPLY
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 MT_ID string true ID of mirror / seafloor transponder
+3 T_transmit timestamptz true Transmission (ping) time, UTC
+4 T_receive timestamptz true Reception (return) time, UTC
+5 TravelTime double true Raw two-way range as logged [s]; authoritative, do not recompute from T_receive - T_transmit
+6 dbV float true Decibel-voltage signal strength
+7 acc int true Cross-correlation accuracy [%]
+8 aSNR double false Signal-to-noise ratio [dB]
+9 tat double false Beacon turn-around time [s]
+spec 1000 stream_edid 1 identity
+prop comment=Two-way travel times per transponder from SV3 range and interrogation events (DFOP00, QCPIN). Stores the raw range and tat; the tat/trigger-delay correction is applied when building Level 1.
+check TravelTime 0 600 - - -
+check aSNR -100 100 - - -
+check acc 0 100 - - -
+check tat 0 10 - - -
+# gnssa_l0.inspva
+time time
+sources DFOP00.INSPVAA NOV000.INSPVAA
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true Epoch, UTC (converted from GPS time)
+3 lat double true Geodetic latitude [deg]
+4 lon double true Geodetic longitude [deg]
+5 alt double true Geodetic altitude [m]
+6 north double true Velocity, local-tangent North [m/s]
+7 east double true Velocity, local-tangent East [m/s]
+8 up double true Velocity, local-tangent Up [m/s]
+9 roll double true Roll angle [deg]
+10 pitch double true Pitch angle [deg]
+11 heading double true Heading angle [deg]
+12 ins_status string false INS solution status as logged, e.g. INS_SOLUTION_GOOD, INS_ALIGNING
+13 time_status string false Log header GPS time status, e.g. FINESTEERING, COARSESTEERING
+spec 1000 stream_edid 1 identity
+prop comment=NovAtel INSPVAA position, velocity and attitude (NOV000.bin), and the NOV_INS block of SV3 events (DFOP00) at each event.
+check heading 0 - - 360 -
+check lat -90 90 - - -
+check lon -180 180 - - -
+check pitch -90 90 - - -
+check roll -180 180 - - -
+# gnssa_l0.insstdev
+time time
+sources NOV000.INSSTDEVA
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true Epoch, UTC (converted from GPS time)
+3 lat_sig double true Latitude std dev [deg]
+4 lon_sig double true Longitude std dev [deg]
+5 alt_sig double true Altitude std dev [m]
+6 north_sig double true North velocity std dev [m/s]
+7 east_sig double true East velocity std dev [m/s]
+8 up_sig double true Up velocity std dev [m/s]
+9 cov_rr double true Roll std dev [deg], as logged
+10 cov_pp double true Pitch std dev [deg], as logged
+11 cov_hh double true Heading (azimuth) std dev [deg], as logged
+12 ext_sol_stat string false Extended solution status
+13 time_since_update string false Time since last update
+14 time_status string false Log header GPS time status, e.g. FINESTEERING, COARSESTEERING
+spec 1000 stream_edid 1 identity
+prop comment=NovAtel INSSTDEVA solution standard deviations (NOV000.bin). The cov_* columns keep GNATSS's names but hold the logged attitude std devs, not variances.
+check alt_sig 0 - - - -
+check cov_hh 0 - - - -
+check cov_pp 0 - - - -
+check cov_rr 0 - - - -
+check east_sig 0 - - - -
+check lat_sig 0 - - - -
+check lon_sig 0 - - - -
+check north_sig 0 - - - -
+check up_sig 0 - - - -
+# gnssa_l0.gnss_observations
+time time_gpst
+sources NOV000.RANGEA NOV770.RANGECMP5B NOV770.RANGECMP5B_1 NOV770.RANGECMPB NOV770.RANGECMPB_1 QCPIN.RANGEA
+1 stream_edid string true Stream EDID identifying the receiver data stream
+2 time_utc timestamptz true Observation epoch on the UTC scale, for differencing against arrival_time and write_time. NOT the partition source — filter time_gpst instead. Microsecond precision; sub-microsecond remainder in time_sub_us_ps.
+3 time_gpst timestamptz true Observation epoch on the GPS scale (GPST). PARTITION SOURCE day(time_gpst) — filter windows here. A GPST wall clock in a tz-aware column: UTC readers are off by the leap offset, days are GPS days. Exact epoch: time_sub_us_ps.
+4 time_sub_us_ps int true ps - sub-microsecond remainder of the epoch (0-999999). time_utc and time_gpst are truncated to the microsecond, so this keeps the epoch exact.
+5 clock_offset double false s - receiver clock offset
+6 constellation string true One-character RINEX constellation code (G, R, E, C, J, I, S)
+7 satellite_id int true RINEX satellite number: PRN, or slot number for GLONASS
+8 signal string true RINEX 3 observation code, e.g. 1C
+9 code double false m - pseudorange
+10 phase double false cycles - carrier phase
+11 doppler double false Hz
+12 snr double false dB-Hz - carrier-to-noise density
+13 loss_of_lock boolean false RINEX LLI bit 0. Null when there is no phase observation
+14 half_cycle_ambiguity boolean false RINEX LLI bit 1. Null when there is no phase observation
+15 boc_tracking boolean false RINEX LLI bit 2. Null when there is no phase observation
+16 lock_time double false s - continuous phase lock time
+17 epoch_flag int false 0 = OK, >1 = event
+18 fcn int false GLONASS frequency channel number (-7 to +6). Null for other constellations and when the channel is not known; 0 is a valid channel
+19 write_time timestamptz false When the stager encoded this row into a Parquet batch. Not when it became queryable: the committer registers staged files later, and commit time is a property of the Iceberg snapshot, not of any column
+20 arrival_time timestamptz false When the epoch arrived at the ingest pipeline. arrival_time - time_utc is the ingest latency
+spec 1000 time_gpst_day 3 day
+spec 1001 stream_edid 1 identity
+sort [1] asc nulls-first
+sort [3] asc nulls-first
+sort [6] asc nulls-first
+sort [7] asc nulls-first
+sort [8] asc nulls-first
+prop comment=GNSS observations, one row per (epoch, satellite, signal), from RANGEA (NOV000.bin, QCPIN) and RANGECMP/RANGECMP5 (NOV770), in the gnsstools observations schema. stream_edid is network.station.campaign.filetype.logsource.
+prop format-version=2
+prop gnss.schema-version=v2
+prop write.delete.mode=copy-on-write
+prop write.format.default=parquet
+prop write.metadata.compression-codec=gzip
+prop write.metadata.delete-after-commit.enabled=true
+prop write.metadata.previous-versions-max=100
+prop write.parquet.bloom-filter-enabled.column.signal=true
+prop write.parquet.bloom-filter-enabled.column.stream_edid=true
+prop write.parquet.bloom-filter-fpp.column.signal=0.001
+prop write.parquet.bloom-filter-fpp.column.stream_edid=0.001
+prop write.parquet.compression-codec=zstd
+prop write.parquet.row-group-size-bytes=16777216
+prop write.target-file-size-bytes=134217728
+# gnssa_l0.attitude_ahrs
+time time
+sources AHRS00.AHRS QCPIN.AHRS
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true Epoch, UTC
+3 time_instrument double true Instrument-relative time [s]; a device clock reading, kept for drift/reset diagnostics
+4 time_start_count int false Start count for the time
+5 time_status string false Status of the time data
+6 acx double false Acceleration, X axis [m/s^2]
+7 acy double false Acceleration, Y axis [m/s^2]
+8 acz double false Acceleration, Z axis [m/s^2]
+9 h double false Heading [deg]
+10 h_mag double false Magnetic heading [deg]
+11 p double false Pitch [deg]
+12 r double false Roll [deg]
+spec 1000 stream_edid 1 identity
+prop comment=Attitude from the Sonardyne AHRS block of SV3 events (QCPIN) and the full-rate XSENS log (AHRS00). Measurement columns are nullable: some events report only magnetic heading. time_start_count and time_status come from the SV3 time block and are null for AHRS00.
+check h 0 360 - - -
+check h_mag 0 360 - - -
+check p -90 90 - - -
+check r -180 180 - - -
+check time_instrument 0 - - - -
+check time_start_count 0 - - - -
+# gnssa_l0.sound_speed
+time time
+sources CTD.CTD SEABIRD.SEABIRD
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true Cast/profile time, UTC
+3 depth double true Depth [m]
+4 speed double true Sound speed [m/s]
+spec 1000 stream_edid 1 identity
+prop comment=Sound speed profiles from CTD casts and Sea-Bird profiles. speed must be unique per profile (per time), not table-wide.
+check depth 0 10000 - - -
+check speed 0 3800 - - -
+# gnssa_l0.gnss_antenna_positions
+time time
+sources GNSS00.GNSSPSEUDO QCPIN.GNSSINS
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true Epoch, UTC
+3 ant_x double true Antenna ECEF position X [m]
+4 ant_y double true Antenna ECEF position Y [m]
+5 ant_z double true Antenna ECEF position Z [m]
+6 ant_sigx double false Antenna position std dev X, ECEF [m]
+7 ant_sigy double false Antenna position std dev Y, ECEF [m]
+8 ant_sigz double false Antenna position std dev Z, ECEF [m]
+9 q int true GPS fix quality (SV3GPSQuality)
+10 number_of_satellites int false Number of satellites used in the solution
+11 pdop double false Position dilution of precision
+12 wrms double false Weighted RMS of position residuals [m]
+spec 1000 stream_edid 1 identity
+prop comment=Antenna positions from the GNSS block of SV3 events (QCPIN), converted to ECEF at ingest. Sigmas are rotated from logged ENU; null when Sonardyne reports the -1.0 'not available' sentinel.
+check ant_sigx 0 - - - -
+check ant_sigy 0 - - - -
+check ant_sigz 0 - - - -
+check number_of_satellites 0 - - - -
+check pdop 0 - - - -
+check q 0 9 - - -
+check wrms 0 - - - -
+# gnssa_l0.gnss_satellites_in_view
+time time
+sources GNSS00.GSV
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true SV3 packet time of the group's first GSV sentence, UTC
+3 talker string true NMEA talker, e.g. GP (GPS), GL (GLONASS), GN (multi-GNSS)
+4 sats_in_view int true Satellites in view, as the group reports
+5 prn int true Satellite ID (PRN or NMEA satellite number)
+6 elevation double false Elevation [deg]; null when not reported
+7 azimuth double false Azimuth from true north [deg]; null when not reported
+8 snr double false Carrier-to-noise density [dB-Hz]; null when not tracked
+spec 1000 stream_edid 1 identity
+prop comment=Satellites in view from NMEA GSV sentences of the SV3 GNSS receiver (GNSS00): one row per satellite per GSV group. GSV carries no time, so time is the SV3's packet time of the group's first sentence.
+check azimuth 0 360 - - -
+check elevation -90 90 - - -
+check prn 1 - - - -
+check sats_in_view 0 - - - -
+check snr 0 99 - - -
+# gnssa_l0.gnss_dop
+time time
+sources GNSS00.GSA
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true SV3 packet time of the sentence, UTC
+3 talker string true NMEA talker, e.g. GP
+4 mode string false Selection mode: M manual, A automatic; null when not reported
+5 fix_type int true Fix type: 1 none, 2 2D, 3 3D
+6 satellites_used string true IDs of the satellites used, comma-separated; empty when none
+7 number_used int true Number of satellites used
+8 pdop double false Position dilution of precision
+9 hdop double false Horizontal dilution of precision
+10 vdop double false Vertical dilution of precision
+spec 1000 stream_edid 1 identity
+prop comment=Fix type, satellites used and dilutions of precision from NMEA GSA sentences of the SV3 GNSS receiver (GNSS00). GSA carries no time, so time is the SV3's packet time.
+check fix_type 1 3 - - -
+check hdop 0 - - - -
+check number_used 0 - - - -
+check pdop 0 - - - -
+check vdop 0 - - - -
+# gnssa_l0.gnss_course_speed
+time time
+sources GNSS00.VTG
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true SV3 packet time of the sentence, UTC
+3 talker string true NMEA talker, e.g. GP
+4 course_true double false Course over ground, true [deg]
+5 course_magnetic double false Course over ground, magnetic [deg]
+6 speed_knots double false Speed over ground [knots]
+7 speed_kmh double false Speed over ground [km/h]
+8 mode string false Mode indicator: A autonomous, D differential, E estimated, N not valid; null when not reported
+spec 1000 stream_edid 1 identity
+prop comment=Course and speed over ground from NMEA VTG sentences of the SV3 GNSS receiver (GNSS00), in the units logged. VTG carries no time, so time is the SV3's packet time.
+check course_magnetic 0 360 - - -
+check course_true 0 360 - - -
+check speed_kmh 0 - - - -
+check speed_knots 0 - - - -
+# gnssa_l0.transceiver_interrogations
+time time
+sources TCVR00.INTERROGATE
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true SV3 packet time of the trigger (TRG) request, UTC
+3 unit string false Transceiver unit ID from its replies, e.g. 2010
+4 event int false Event number (EVT)
+5 targets string true Interrogated transponder addresses, comma-separated, e.g. IR5209,IR5210
+6 target_settings string false Per-target settings as acknowledged, comma-separated, e.g. IR5209;RG0;W3600;LG26
+7 rx_window int false Receive window as logged (RXW)
+8 tx_channel string false Transmit channel (CI), e.g. CI4805
+9 delay double false Transmit delay (D) [ms]: the SV3 trigger delay
+10 npl int false NPL as logged
+spec 1000 stream_edid 1 identity
+prop comment=Acoustic interrogations (pings) from the SV3's dialogue with its transceiver (TCVR00): one row per trigger, with the targets and settings the transceiver acknowledged. time is when the SV3 sent the trigger; the transmit time itself is in DFOP00's interrogation events.
+check delay 0 - - - -
+check event 0 - - - -
+check rx_window 0 - - - -
+# gnssa_l0.transceiver_ranges
+time time
+sources TCVR00.RANGE_RESULT
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true SV3 packet time of the trigger (TRG) the result answers, UTC
+3 reply_time timestamptz true SV3 packet time of the result (BR), UTC
+4 unit string false Transceiver unit ID, e.g. 2010
+5 event int false Event number (EVT)
+6 sequence int false Sequence number (SQ)
+7 MT_ID string true Transponder address, e.g. IR5209
+8 detected boolean true Whether a reply was detected (non-zero range)
+9 TravelTime double false Two-way range as logged (R, in microseconds) [s]; null when no reply was detected
+10 acc int false Cross-correlation (XC) [%]
+11 aSNR double false Signal-to-noise ratio (SNR) [dB]
+12 dbV float false Signal level (DBV) [dBV]
+13 telemetry string false Telemetry (TEL), e.g. NONE
+14 doppler double false Doppler (DOP) as logged
+spec 1000 stream_edid 1 identity
+prop comment=Per-ping range results from the SV3's transceiver (TCVR00 BR): one row per interrogated transponder, including pings with no reply (detected false). TravelTime is the range DFOP00 logs for the same reply; time is the trigger time of the ping it answers.
+check TravelTime 0 600 - - -
+check aSNR -100 100 - - -
+check acc 0 100 - - -
+check event 0 - - - -
+check sequence 0 - - - -
+# gnssa_l0.transceiver_settings
+time time
+sources TCVR00.TCVR_CONFIG TCVR00.TCVR_INFO
+1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
+2 time timestamptz true SV3 packet time of the reply, UTC
+3 unit string false Transceiver unit ID, e.g. 2010
+4 command string true Reply type: CS, PORT, US, FS or DIAG
+5 key string true Setting name, e.g. TAT
+6 value string true Setting value as logged, e.g. 640; empty for a bare flag
+spec 1000 stream_edid 1 identity
+prop comment=Transceiver configuration and identity as it reported them (TCVR00): one row per key of each reply. Log source TCVR_CONFIG holds the CS (settings, including TAT) and PORT replies; TCVR_INFO holds US (unit), FS (firmware) and DIAG (diagnostics).
+# gnssa_l0.gnssa_community_standard
+time T_transmit
+sources DFOP00.INTG-RPLY
+1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product.input when derived
+2 MT_ID string true ID of mirror transponder
+3 TravelTime double true Corrected travel time [s] (raw range - TAT - trigger delay)
+4 T_transmit timestamptz true Transmission time, UTC
+5 X_transmit double false Transducer position X at transmit, ECEF [m]; null without lever arms
+6 Y_transmit double false Transducer position Y at transmit, ECEF [m]; null without lever arms
+7 Z_transmit double false Transducer position Z at transmit, ECEF [m]; null without lever arms
+8 T_receive timestamptz true Reception time, UTC
+9 X_receive double false Transducer position X at receive, ECEF [m]; null without lever arms
+10 Y_receive double false Transducer position Y at receive, ECEF [m]; null without lever arms
+11 Z_receive double false Transducer position Z at receive, ECEF [m]; null without lever arms
+12 TDC_ID string false Transducer ID
+13 aSNR double false Signal-to-noise ratio [dB]
+14 acc int false Cross-correlation accuracy [%]
+15 dbV float false Decibel-voltage signal strength
+16 quality_flag string false Shot quality flag
+17 ant_X0 double false Antenna position X, ECEF, at transmit [m]
+18 ant_Y0 double false Antenna position Y, ECEF, at transmit [m]
+19 ant_Z0 double false Antenna position Z, ECEF, at transmit [m]
+20 ant_sigX0 double false Antenna position std dev X at transmit [m]
+21 ant_sigY0 double false Antenna position std dev Y at transmit [m]
+22 ant_sigZ0 double false Antenna position std dev Z at transmit [m]
+23 ant_X1 double false Antenna position X, ECEF, at receive [m]
+24 ant_Y1 double false Antenna position Y, ECEF, at receive [m]
+25 ant_Z1 double false Antenna position Z, ECEF, at receive [m]
+26 ant_sigX1 double false Antenna position std dev X at receive [m]
+27 ant_sigY1 double false Antenna position std dev Y at receive [m]
+28 ant_sigZ1 double false Antenna position std dev Z at receive [m]
+29 heading0 double false Heading at transmit [deg]
+30 pitch0 double false Pitch at transmit [deg]
+31 roll0 double false Roll at transmit [deg]
+32 heading1 double false Heading at receive [deg]
+33 pitch1 double false Pitch at receive [deg]
+34 roll1 double false Roll at receive [deg]
+spec 1000 stream_edid 1 identity
+prop comment=GNSS-A community standard format: one row per shot (ping and reply), antenna positions in ECEF. Transducer positions are null until lever arms are applied (always at Level 0).
+check TravelTime 0 - - - -
+check acc 0 100 - - -
+check ant_sigX0 0 - - - -
+check ant_sigX1 0 - - - -
+check ant_sigY0 0 - - - -
+check ant_sigY1 0 - - - -
+check ant_sigZ0 0 - - - -
+check ant_sigZ1 0 - - - -
+check heading0 0 360 - - -
+check heading1 0 360 - - -
+check pitch0 -90 90 - - -
+check pitch1 -90 90 - - -
+check roll0 -180 180 - - -
+check roll1 -180 180 - - -
+# gnssa_l1.gnss_antenna_positions_ppp
+time time
+sources 
+1 stream_edid string true Derived stream EDID, network.station.campaign.product.input
+2 time timestamptz true Epoch, UTC
+3 ant_x double true Antenna ECEF position X [m]
+4 ant_y double true Antenna ECEF position Y [m]
+5 ant_z double true Antenna ECEF position Z [m]
+6 ant_sigx double false Antenna position std dev X, ECEF [m]
+7 ant_sigy double false Antenna position std dev Y, ECEF [m]
+8 ant_sigz double false Antenna position std dev Z, ECEF [m]
+9 q int false GPS fix quality; null for PPP rows
+10 number_of_satellites int true Number of satellites used in the solution
+11 pdop double true Position dilution of precision
+12 wrms double true Weighted RMS of position residuals [m]
+spec 1000 stream_edid 1 identity
+prop comment=Antenna positions from PRIDE PPP-AR kinematic solutions of Level 0 GNSS observations; lat/lon/height converted to ECEF at build. Input is the gnss_observations stream, e.g. NOV000.RANGEA.
+check ant_sigx 0 - - - -
+check ant_sigy 0 - - - -
+check ant_sigz 0 - - - -
+check number_of_satellites 0 - - - -
+check pdop 0 - - - -
+check q 0 9 - - -
+check wrms 0 - - - -
+# gnssa_l2.gnssa_garpos
+time ST
+sources 
+1 stream_edid string true Derived stream EDID, network.station.campaign.product.input
+2 SET string true Name of observation subset, e.g. S01
+3 LN string true Name of survey line, e.g. L01
+4 MT string true ID of mirror transponder (must match the site-parameter file)
+5 TT double true Corrected travel time [s] (raw range - TAT - trigger delay)
+6 ResiTT double true Travel-time residual [ms] (populated by GARPOS)
+7 TakeOff double true Ray-path takeoff angle [deg] (populated by GARPOS)
+8 gamma double true Sound-speed variation correction term [m/s]
+9 flag boolean true True = shot excluded from processing
+10 ST timestamptz true Transmission time of acoustic signal, UTC
+11 ant_e0 double true Antenna position east of array center at ST [m]
+12 ant_n0 double true Antenna position north of array center at ST [m]
+13 ant_u0 double true Antenna position up from array center at ST [m]
+14 head0 double true Heading at ST [deg]
+15 pitch0 double true Pitch at ST [deg]
+16 roll0 double true Roll at ST [deg]
+17 RT timestamptz true Reception time of acoustic signal, UTC
+18 ant_e1 double true Antenna position east of array center at RT [m]
+19 ant_n1 double true Antenna position north of array center at RT [m]
+20 ant_u1 double true Antenna position up from array center at RT [m]
+21 head1 double true Heading at RT [deg]
+22 pitch1 double true Pitch at RT [deg]
+23 roll1 double true Roll at RT [deg]
+spec 1000 stream_edid 1 identity
+prop comment=GNSS-A in GARPOS format: one row per shot, antenna positions in local ENU about the array center.
+check TT 0 - - - -
+check head0 0 360 - - -
+check head1 0 360 - - -
+check pitch0 -90 90 - - -
+check pitch1 -90 90 - - -
+check roll0 -180 180 - - -
+check roll1 -180 180 - - -
+# gnssa_l2.gnssa_community_standard
+time T_transmit
+sources DFOP00.INTG-RPLY
+1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product.input when derived
+2 MT_ID string true ID of mirror transponder
+3 TravelTime double true Corrected travel time [s] (raw range - TAT - trigger delay)
+4 T_transmit timestamptz true Transmission time, UTC
+5 X_transmit double false Transducer position X at transmit, ECEF [m]; null without lever arms
+6 Y_transmit double false Transducer position Y at transmit, ECEF [m]; null without lever arms
+7 Z_transmit double false Transducer position Z at transmit, ECEF [m]; null without lever arms
+8 T_receive timestamptz true Reception time, UTC
+9 X_receive double false Transducer position X at receive, ECEF [m]; null without lever arms
+10 Y_receive double false Transducer position Y at receive, ECEF [m]; null without lever arms
+11 Z_receive double false Transducer position Z at receive, ECEF [m]; null without lever arms
+12 TDC_ID string false Transducer ID
+13 aSNR double false Signal-to-noise ratio [dB]
+14 acc int false Cross-correlation accuracy [%]
+15 dbV float false Decibel-voltage signal strength
+16 quality_flag string false Shot quality flag
+17 ant_X0 double false Antenna position X, ECEF, at transmit [m]
+18 ant_Y0 double false Antenna position Y, ECEF, at transmit [m]
+19 ant_Z0 double false Antenna position Z, ECEF, at transmit [m]
+20 ant_sigX0 double false Antenna position std dev X at transmit [m]
+21 ant_sigY0 double false Antenna position std dev Y at transmit [m]
+22 ant_sigZ0 double false Antenna position std dev Z at transmit [m]
+23 ant_X1 double false Antenna position X, ECEF, at receive [m]
+24 ant_Y1 double false Antenna position Y, ECEF, at receive [m]
+25 ant_Z1 double false Antenna position Z, ECEF, at receive [m]
+26 ant_sigX1 double false Antenna position std dev X at receive [m]
+27 ant_sigY1 double false Antenna position std dev Y at receive [m]
+28 ant_sigZ1 double false Antenna position std dev Z at receive [m]
+29 heading0 double false Heading at transmit [deg]
+30 pitch0 double false Pitch at transmit [deg]
+31 roll0 double false Roll at transmit [deg]
+32 heading1 double false Heading at receive [deg]
+33 pitch1 double false Pitch at receive [deg]
+34 roll1 double false Roll at receive [deg]
+spec 1000 stream_edid 1 identity
+prop comment=GNSS-A community standard format: one row per shot (ping and reply), antenna positions in ECEF. Transducer positions are null until lever arms are applied (always at Level 0).
+check TravelTime 0 - - - -
+check acc 0 100 - - -
+check ant_sigX0 0 - - - -
+check ant_sigX1 0 - - - -
+check ant_sigY0 0 - - - -
+check ant_sigY1 0 - - - -
+check ant_sigZ0 0 - - - -
+check ant_sigZ1 0 - - - -
+check heading0 0 360 - - -
+check heading1 0 360 - - -
+check pitch0 -90 90 - - -
+check pitch1 -90 90 - - -
+check roll0 -180 180 - - -
+check roll1 -180 180 - - -

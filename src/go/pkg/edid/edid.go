@@ -5,9 +5,9 @@
 //	network.station.campaign.product.input          (Derived: built products)
 //
 // A Scope is the network, station and campaign a file belongs to. The
-// log-source constants name streams shared across file types; the product
-// constants name derived products. Table definitions (package datamodels)
-// know only the column name, not how its values are made.
+// names of log sources and derived products are declared in package
+// earthscope. Table definitions know only the column name, not how its
+// values are made.
 package edid
 
 import (
@@ -80,17 +80,6 @@ func CheckScope(scope Scope) error {
 	return nil
 }
 
-// Log sources shared across file types, named for what the rows hold rather
-// than the file they came from, so the same kind of stream has the same
-// log source whichever file type it is parsed from.
-const (
-	LogINTGRPLY   = "INTG-RPLY"  // interrogations paired with their replies: travel_times, community_standard
-	LogAHRS       = "AHRS"       // attitude_ahrs
-	LogGNSSINS    = "GNSSINS"    // antenna positions from an INS solution: gnss_antenna_positions
-	LogGNSSPSEUDO = "GNSSPSEUDO" // single-antenna pseudorange fixes, no INS: gnss_antenna_positions
-	LogINSPVAA    = "INSPVAA"    // NovAtel INS position, velocity and attitude: inspva
-)
-
 // AntennaLogName is the log source name (the EDID's last field) of rows from log type logType on one
 // antenna (measurement source): the log type, with NovAtel's _<antenna>
 // suffix for antennas after the primary, e.g. RANGECMP5B, RANGECMP5B_1.
@@ -100,13 +89,6 @@ func AntennaLogName(logType string, antenna uint8) string {
 	}
 	return fmt.Sprintf("%s_%d", logType, antenna)
 }
-
-// Derived products, the fourth field of a derived stream EDID.
-const (
-	ProductPRIDE    = "PRIDE"    // PRIDE PPP-AR kinematic positions
-	ProductSmoothed = "SMOOTHED" // Kalman-smoothed antenna track
-	ProductGNSSA    = "GNSSA"    // GNSS-A shots
-)
 
 // Derived is the stream EDID of a derived product built from input, the
 // stream it was built from with its scope dropped: e.g. PRIDE from

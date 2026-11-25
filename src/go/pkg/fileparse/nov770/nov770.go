@@ -17,11 +17,13 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 	"gitlab.com/earthscope/gnsstools/geodata/gnssiceberg"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/novatel"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/novatel"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 )
+
+var Pattern = "*NOV770.raw"
 
 // The NovAtel binary log types NOV770 files carry; both produce GNSSObs.
 const (
@@ -39,31 +41,29 @@ const timeStatusUnknown uint8 = 20
 // it is well above any RANGECMP/RANGECMP5 log.
 const readerSize = 64 << 10
 
-// ParseGNSSObs parses the RANGECMPB and RANGECMP5B logs of the NOV770 file at path
-// into GNSSObs rows, in one pass. Each log type
-// and antenna gets its own log source (edid.AntennaLogName), and so its own
-// stream EDID: RANGECMP5B, RANGECMP5B_1. Messages whose time status is
-// UNKNOWN or whose week is 0 (no time fix), or whose epoch time fails
-// gnssiceberg.ValidateEpoch, are skipped. src selects one log source, or
-// edid.AllLogSources.
-func ParseGNSSObs(path string, src edid.LogSource) ([]datamodels.GNSSObsRow, error) {
+// Parse parses the RANGECMPB and RANGECMP5B logs of the NOV770 file at path
+// into GNSSObs rows, in one pass. Each log type and antenna gets its own log
+// source (edid.AntennaLogName), and so its own stream EDID: one of
+// earthscope.NOV770RANGECMPB, NOV770RANGECMPB_1, NOV770RANGECMP5B and
+// NOV770RANGECMP5B_1. Messages whose time status is UNKNOWN or whose week is
+// 0 (no time fix), or whose epoch time fails gnssiceberg.ValidateEpoch, are
+// skipped.
+func Parse(path string) (parsed.ParseResults, error) {
+	res := parsed.New(path, earthscope.FileTypeNOV770)
 	bySource, err := Epochs(path)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
-	names := slices.Sorted(maps.Keys(bySource))
-	var rows []datamodels.GNSSObsRow
-	for _, name := range names {
-		// name is computed (log type and antenna): it equals one of
-		// datamodels.NOV770RANGECMPB, NOV770RANGECMPB_1, NOV770RANGECMP5B, NOV770RANGECMP5B_1.
-		rows = append(rows, novatel.ObsRows(edid.LogSource{FileType: datamodels.NOV770RANGECMPB.FileType, Name: name}, bySource[name])...)
+	for _, name := range slices.Sorted(maps.Keys(bySource)) {
+		src := edid.LogSource{FileType: earthscope.FileTypeNOV770, Name: name}
+		parsed.Add(&res, novatel.ObsRows(src, bySource[name])...)
 	}
-	return rowutil.Filter(rows, src, func(r datamodels.GNSSObsRow) edid.LogSource { return r.LogSource }), nil
+	return res, nil
 }
 
 // Epochs decodes the RANGECMPB and RANGECMP5B epochs of the NOV770 file
-// at path, by log source (edid.AntennaLogName: log type and antenna), skipping the
-// messages ParseGNSSObs describes.
+// at path, by log source name (edid.AntennaLogName: log type and antenna),
+// skipping the messages Parse describes.
 func Epochs(path string) (map[string][]observation.Epoch, error) {
 	f, err := os.Open(path)
 	if err != nil {

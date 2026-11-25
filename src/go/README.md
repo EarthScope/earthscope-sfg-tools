@@ -19,7 +19,7 @@ make build
 
 The binary is written to `src/go/build/sfg_<os>_<arch>`. Its commands:
 
-- `rinex`: the `gnss_observations` of one stream to daily RINEX observation files, from raw NovAtel files of one `--type` (NOV000, NOV770, NVA for plain NovAtel ASCII, or QCPIN; `--source raw`, the default) or from an Iceberg catalog (`--source iceberg` with `--scope`, `--catalog`, `--warehouse`; `--day` limits it to one GPS day). The same Level 0 rows give the same RINEX from either source. Epochs from all files are merged, ordered and de-duplicated, cycle slips are flagged from the receiver lock times (RINEX LLI bit 0), epochs are optionally decimated (`--modulo`), and written one file per day to `--out`. Logs with no time fix are dropped. A RINEX file is one antenna's stream: NOV770 needs `--log-source` to pick the log type and antenna, e.g. `RANGECMP5B` or `RANGECMP5B_1`; without it, several streams are a usage error (exit 2) naming them, and nothing is written:
+- `rinex`: the `gnss_observations` of one stream to daily RINEX observation files, from raw NovAtel files of one `--type` (NOV000, NOV770 or QCPIN; `--source raw`, the default) or from an Iceberg catalog (`--source iceberg` with `--scope`, `--catalog`, `--warehouse`; `--day` limits it to one GPS day). The same Level 0 rows give the same RINEX from either source. Epochs from all files are merged, ordered and de-duplicated, cycle slips are flagged from the receiver lock times (RINEX LLI bit 0), epochs are optionally decimated (`--modulo`), and written one file per day to `--out`. Logs with no time fix are dropped. A RINEX file is one antenna's stream: NOV770 needs `--log-source` to pick the log type and antenna, e.g. `RANGECMP5B` or `RANGECMP5B_1`; without it, several streams are a usage error (exit 2) naming them, and nothing is written:
 
   ```bash
   sfg rinex --type NOV770 --log-source RANGECMP5B_1 --settings settings.json --out rinex/ raw/*NOV770.raw
@@ -74,8 +74,11 @@ If you get `BinaryNotFoundError`, ensure:
 ## Architecture
 
 - **cmd/sfg/**: the `sfg` binary: CLI entry point and one file per command
-- **pkg/fileparse/**: raw-file parsers, one per (file type, Level 0 table); `pkg/fileparse/log_sources.md` maps file types to log sources and tables
-- **pkg/datamodels/**: Level 0-2 table definitions and row builders
-- **pkg/convert/**: `sfg convert`'s sources, sinks, flag checks and result document
-- **pkg/catalog/**, **pkg/storage/**: Iceberg catalog access, scans and writers; Readers and Writers of rows (`storage/rinex` is the RINEX Writer: ordering, de-duplication, decimation, day split, naming and writing of daily files)
+- **pkg/fileparse/**: raw-file parsers, one `Parse` per file type returning a `parsed.ParseResults` (rows by type and log source), registered per (file type, Level 0 table); `pkg/fileparse/log_sources.md` maps file types to log sources and tables
+- **pkg/edid/**, **pkg/schema/**, **pkg/earthscope/**: identity types; the generic table-definition types and Arrow builder; EarthScope's tables (a Go struct per table), databases, log sources and file types
+- **pkg/storage/**: the `Reader`/`Writer` contract and its backends: `raw`, `files` (CSV/Parquet/Arrow), `rinex` (the RINEX Writer: ordering, de-duplication, decimation, day split, naming and writing of daily files) and `iceberg` (Local, Glue or a configured catalog)
+- **pkg/convert/**: `convert.Run` (one Reader to one Writer), the `--result` document and exit codes
+- **pkg/rinexqc/**: RINEX quality-check analysis behind `sfg rnxqc`
 - **Makefile**: Build with platform detection
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for the layers, the import rules and how to declare a table.

@@ -12,10 +12,9 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/gpsa"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/gpsa"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 )
 
 // ahrs00Stats summarises a parse.
@@ -51,9 +50,9 @@ func ptr(v float64) *float64 { return &v }
 
 // parseAHRS00 reads an AHRS00.bin stream. Each XSENS message takes the time of
 // the GPSA packet holding its first byte.
-func parseAHRS00(r io.Reader) ([]datamodels.AttitudeAHRSRow, ahrs00Stats, error) {
+func parseAHRS00(r io.Reader) ([]earthscope.AttitudeAHRS, ahrs00Stats, error) {
 	var (
-		out     []datamodels.AttitudeAHRSRow
+		out     []earthscope.AttitudeAHRS
 		stats   ahrs00Stats
 		dec     xsensDecoder
 		starts  []packetStart // packets whose bytes are still buffered
@@ -94,8 +93,8 @@ func parseAHRS00(r io.Reader) ([]datamodels.AttitudeAHRSRow, ahrs00Stats, error)
 
 // toAttitude is the attitude_ahrs row of XSENS message m, timed by its GPSA
 // packet p. Measurements the message did not carry are nil.
-func toAttitude(p gpsa.Packet, m xsensMTData2) datamodels.AttitudeAHRSRow {
-	a := datamodels.AttitudeAHRSRow{
+func toAttitude(p gpsa.Packet, m xsensMTData2) earthscope.AttitudeAHRS {
+	a := earthscope.AttitudeAHRS{
 		Time:           time.UnixMicro(int64(p.CommonTime)).UTC(),
 		TimeInstrument: float64(p.InstrumentTime) / 1e6,
 	}
@@ -111,7 +110,7 @@ func toAttitude(p gpsa.Packet, m xsensMTData2) datamodels.AttitudeAHRSRow {
 	return a
 }
 
-func readAHRS00File(path string) ([]datamodels.AttitudeAHRSRow, ahrs00Stats, error) {
+func readAHRS00File(path string) ([]earthscope.AttitudeAHRS, ahrs00Stats, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, ahrs00Stats{}, err
@@ -124,19 +123,21 @@ func readAHRS00File(path string) ([]datamodels.AttitudeAHRSRow, ahrs00Stats, err
 	return rs, stats, nil
 }
 
-// ParseAttitude parses the AHRS00.bin file at path into attitude_ahrs rows
-// .
-func ParseAttitude(path string, src edid.LogSource) ([]datamodels.AttitudeAHRSRow, error) {
+// Parse parses the AHRS00.bin file at path into attitude_ahrs rows
+// (AttitudeAHRS, AHRS00AHRS).
+func Parse(path string) (parsed.ParseResults, error) {
+	res := parsed.New(path, earthscope.FileTypeAHRS00)
 	rs, stats, err := readAHRS00File(path)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	slog.Debug("parsed AHRS00", "file", filepath.Base(path), "rows", len(rs),
 		"packets", stats.Packets, "corrupt_packets", stats.CorruptPackets, "bad_messages", stats.BadMessages)
 	for i := range rs {
-		rs[i].LogSource = datamodels.AHRS00AHRS
+		rs[i].LogSource = earthscope.AHRS00AHRS
 	}
-	return rowutil.Filter(rs, src, func(r datamodels.AttitudeAHRSRow) edid.LogSource { return r.LogSource }), nil
+	parsed.Add(&res, rs...)
+	return res, nil
 }
 
 // --- XSENS MTData2 decoding ---

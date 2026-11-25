@@ -7,8 +7,8 @@ import (
 
 	"github.com/apache/iceberg-go"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // Selection picks the rows to read. Scope.Network is required; Station and
@@ -29,10 +29,10 @@ import (
 // empty.
 type Selection struct {
 	Scope      edid.Scope
-	Tables     []catalog.TableRef
+	Tables     []schema.TableRef
 	LogSources []edid.LogSource
 	Columns    []string
-	Window     *catalog.Window
+	Window     *Window
 }
 
 // streamTerm is one stream_edid test of a Selection: a prefix (ending in
@@ -96,12 +96,12 @@ func (s Selection) StreamMatcher() (func(stream string) bool, error) {
 }
 
 // Filter is sel as a row filter on the table def.
-func (s Selection) Filter(def catalog.TableDef) (iceberg.BooleanExpression, error) {
+func (s Selection) Filter(def schema.TableDef) (iceberg.BooleanExpression, error) {
 	terms, err := s.streamTerms()
 	if err != nil {
 		return nil, err
 	}
-	ed := iceberg.Reference(catalog.StreamEDIDName)
+	ed := iceberg.Reference(schema.StreamEDID)
 	var ors []iceberg.BooleanExpression
 	for _, t := range terms {
 		if t.exact {

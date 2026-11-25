@@ -5,58 +5,44 @@ package nov000
 import (
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/novatel"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/novatel"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 )
 
 // fileType names the file type in logs; it is the file type of the log
-// sources in datamodels.
-var fileType = datamodels.NOV000RANGEA.FileType
+// sources in earthscope.
+var fileType = earthscope.NOV000RANGEA.FileType
 
-// ParseGNSSObs parses the RANGEA logs of the NOV000.bin file at path into GNSSObs
-// rows. src selects one log source, or edid.AllLogSources.
-func ParseGNSSObs(path string, src edid.LogSource) ([]datamodels.GNSSObsRow, error) {
-	epochs, err := Epochs(path)
+// Pattern is the base-name glob of NOV000 raw files.
+var Pattern = "*NOV000.bin"
+
+// Parse parses the RANGEA, INSPVAA and INSSTDEVA logs of the NOV000.bin file
+// at path, in one pass, into GNSSObs (NOV000RANGEA), INSPVA (NOV000INSPVAA)
+// and INSSTDEV (NOV000INSSTDEVA) rows. Logs with no time fix are skipped (see
+// novatel.Scan).
+func Parse(path string) (parsed.ParseResults, error) {
+	res := parsed.New(path, earthscope.FileTypeNOV000)
+	r, err := novatel.Scan(path, fileType, novatel.NewGPSAASCIIScanner,
+		novatel.LogRANGEA, novatel.LogINSPVAA, novatel.LogINSSTDEVA)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
-	rs := novatel.ObsRows(datamodels.NOV000RANGEA, epochs)
-	return rowutil.Filter(rs, src, func(r datamodels.GNSSObsRow) edid.LogSource { return r.LogSource }), nil
+	for i := range r.INSPVA {
+		r.INSPVA[i].LogSource = earthscope.NOV000INSPVAA
+	}
+	for i := range r.INSSTDEV {
+		r.INSSTDEV[i].LogSource = earthscope.NOV000INSSTDEVA
+	}
+	parsed.Add(&res, novatel.ObsRows(earthscope.NOV000RANGEA, r.Epochs)...)
+	parsed.Add(&res, r.INSPVA...)
+	parsed.Add(&res, r.INSSTDEV...)
+	return res, nil
 }
 
-// Epochs decodes the RANGEA epochs of the NOV000.bin file at path, skipping
-// the logs ParseGNSSObs describes.
+// Epochs decodes the RANGEA epochs of the NOV000.bin file at path, for
+// writing RINEX.
 func Epochs(path string) ([]observation.Epoch, error) {
 	r, err := novatel.Scan(path, fileType, novatel.NewGPSAASCIIScanner, novatel.LogRANGEA)
 	return r.Epochs, err
-}
-
-// ParseINSPVA parses the INSPVAA logs of the NOV000.bin file at path into inspva
-// rows. src selects one log source, or edid.AllLogSources.
-func ParseINSPVA(path string, src edid.LogSource) ([]datamodels.INSPVARow, error) {
-	r, err := novatel.Scan(path, fileType, novatel.NewGPSAASCIIScanner, novatel.LogINSPVAA)
-	if err != nil {
-		return nil, err
-	}
-	rs := r.INSPVA
-	for i := range rs {
-		rs[i].LogSource = datamodels.NOV000INSPVAA
-	}
-	return rowutil.Filter(rs, src, func(r datamodels.INSPVARow) edid.LogSource { return r.LogSource }), nil
-}
-
-// ParseINSSTDEV parses the INSSTDEVA logs of the NOV000.bin file at path into
-// insstdev rows. src selects one log source, or edid.AllLogSources.
-func ParseINSSTDEV(path string, src edid.LogSource) ([]datamodels.INSSTDEVRow, error) {
-	r, err := novatel.Scan(path, fileType, novatel.NewGPSAASCIIScanner, novatel.LogINSSTDEVA)
-	if err != nil {
-		return nil, err
-	}
-	rs := r.INSSTDEV
-	for i := range rs {
-		rs[i].LogSource = datamodels.NOV000INSSTDEVA
-	}
-	return rowutil.Filter(rs, src, func(r datamodels.INSSTDEVRow) edid.LogSource { return r.LogSource }), nil
 }

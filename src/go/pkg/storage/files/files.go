@@ -24,8 +24,8 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
 // Format is a file format.
@@ -54,7 +54,7 @@ func (f Format) Ext() string { return string(f) }
 //
 // A Parquet file records the raw files its rows were parsed from (the
 // Batches' Source, path and SHA-256) in its key-value metadata, under the
-// keys of catalog.SourceProps, so the Reader can carry them on to a sink
+// keys of storage.SourceProps, so the Reader can carry them on to a sink
 // that records provenance. A file's Batches share one source, so it records
 // one; Batches without a Source record none. CSV and Arrow files carry no
 // such metadata.
@@ -74,13 +74,13 @@ type Writer struct {
 
 // openFile is a file being written.
 type openFile struct {
-	ref  catalog.TableRef
+	ref  schema.TableRef
 	path string // final path
 	tmp  *os.File
 	bw   *bufio.Writer
 	enc  encoder
 	rows int64
-	srcs []catalog.SourceFile // the distinct Sources of its Batches
+	srcs []storage.SourceFile // the distinct Sources of its Batches
 }
 
 // NewWriter makes a Writer of format into dir, which is created when the
@@ -99,7 +99,7 @@ func NewWriter(dir string, format Format) (*Writer, error) {
 }
 
 // Accepts is true for every table.
-func (w *Writer) Accepts(catalog.TableRef) bool { return true }
+func (w *Writer) Accepts(schema.TableRef) bool { return true }
 
 // Write appends b's rows to its file, opening it on the first Batch.
 func (w *Writer) Write(ctx context.Context, b storage.Batch) ([]storage.Output, error) {
@@ -233,12 +233,12 @@ func (w *Writer) Outputs() []storage.Output {
 
 // recordSources puts srcs in a Parquet file's key-value metadata; other
 // formats have none.
-func recordSources(enc encoder, srcs []catalog.SourceFile) error {
+func recordSources(enc encoder, srcs []storage.SourceFile) error {
 	pw, ok := enc.(*pqarrow.FileWriter)
 	if !ok {
 		return nil
 	}
-	props := catalog.SourceProps(srcs...)
+	props := storage.SourceProps(srcs...)
 	for _, k := range slices.Sorted(maps.Keys(props)) {
 		if err := pw.AppendKeyValueMetadata(k, props[k]); err != nil {
 			return err

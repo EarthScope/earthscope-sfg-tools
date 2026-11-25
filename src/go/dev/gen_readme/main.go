@@ -1,6 +1,6 @@
 // Command gen_readme rewrites the mermaid diagram in pkg/README.md from the
-// log sources declared in package datamodels. It first runs
-// datamodels.CheckDefinitions and fileparse.CheckRegistry. With -check it changes nothing and exits 1 if
+// log sources declared in package earthscope. It first runs
+// earthscope.CheckDefinitions and fileparse.CheckRegistry. With -check it changes nothing and exits 1 if
 // the diagram is out of date. Run it from src/go.
 package main
 
@@ -8,10 +8,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
 )
 
 const (
@@ -30,7 +33,7 @@ func main() {
 }
 
 func run(check bool) error {
-	if err := datamodels.CheckDefinitions(); err != nil {
+	if err := earthscope.CheckDefinitions(); err != nil {
 		return err
 	}
 	if err := fileparse.CheckRegistry(); err != nil {
@@ -51,7 +54,7 @@ func run(check bool) error {
 		return fmt.Errorf("%s: unterminated mermaid block", readme)
 	}
 	end += start
-	updated := text[:start] + datamodels.SourcesMermaid() + text[end:]
+	updated := text[:start] + sourcesMermaid() + text[end:]
 	if updated == text {
 		return nil
 	}
@@ -59,4 +62,57 @@ func run(check bool) error {
 		return fmt.Errorf("%s: diagram out of date; run go run ./dev/gen_readme", readme)
 	}
 	return os.WriteFile(readme, []byte(updated), 0o644)
+}
+
+// sourcesMermaid renders the Level 0 flow as a mermaid flowchart: each file
+// type, the tables its log sources feed, and the log sources of each table.
+// It is generated from the Sources of earthscope.GNSSA_L0's tables, in their order, so
+// the README diagram cannot drift from what the parsers stamp.
+func sourcesMermaid() string {
+	var fileTypes []string
+	tableOf := map[string][]string{} // file type -> tables, in order
+	for _, t := range earthscope.GNSSA_L0.Tables {
+		for _, s := range t.Sources {
+			if !slices.Contains(fileTypes, s.FileType) {
+				fileTypes = append(fileTypes, s.FileType)
+			}
+			if !slices.Contains(tableOf[s.FileType], t.Name) {
+				tableOf[s.FileType] = append(tableOf[s.FileType], t.Name)
+			}
+		}
+	}
+	var b strings.Builder
+	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
+	line("flowchart LR")
+	line("    %%%% File types")
+	for _, ft := range fileTypes {
+		line("    %s[%s]", ft, ft)
+	}
+	line("")
+	line("    %%%% Level 0 tables")
+	for _, t := range earthscope.GNSSA_L0.Tables {
+		line("    %s[(%s)]", t.Name, t.Name)
+	}
+	line("")
+	line("    %%%% File type -> table")
+	for _, ft := range fileTypes {
+		for _, t := range tableOf[ft] {
+			line("    %s --> %s", ft, t)
+		}
+	}
+	line("")
+	line("    %%%% Table -> log source (labelled file type · log source)")
+	for _, t := range earthscope.GNSSA_L0.Tables {
+		for _, s := range t.Sources {
+			line("    %s --> %s([%s · %s])", t.Name, nodeID(s), s.FileType, s.Name)
+		}
+	}
+	return b.String()
+}
+
+var nonWord = regexp.MustCompile(`[^A-Za-z0-9_]`)
+
+// nodeID is a log source's mermaid node ID, unique per (file type, name).
+func nodeID(s edid.LogSource) string {
+	return nonWord.ReplaceAllString(s.FileType+"_"+s.Name, "_")
 }

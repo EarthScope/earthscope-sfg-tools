@@ -1,12 +1,16 @@
+// Package convert moves rows from one storage.Reader to one storage.Writer:
+// the library behind `sfg convert`. Run does the work and returns a Result;
+// the flags, the choice of backends and the usage checks live in cmd/sfg.
 package convert
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
 // Run connects one Reader to one Writer: it reads what sel selects and writes
@@ -14,8 +18,8 @@ import (
 // output and every error. It describes only what was read and written; the
 // caller adds what was asked for (Result.Source, Sink, Selection).
 //
-// Before reading, Run returns a *UsageError when the Writer does not accept a
-// table the run would write (those of sel.Tables, or all the Reader's). After
+// Before reading, Run returns a usage error (ErrUsage) when the Writer does
+// not accept a table the run would write (those of sel.Tables, or all the Reader's). After
 // that a Batch that fails is recorded (its input is "failed", or "skipped"
 // for storage.ErrSkipped) and the run goes on, so a run where some batches
 // failed and others were written is ExitPartial (see ExitCode). A returned
@@ -40,7 +44,7 @@ func Run(ctx context.Context, r storage.Reader, w storage.Writer, sel storage.Se
 	for _, ref := range refs {
 		if !w.Accepts(ref) {
 			w.Close()
-			return nil, usagef("the sink does not accept table %s", ref)
+			return nil, &usageError{fmt.Errorf("the sink does not accept table %s", ref)}
 		}
 	}
 	res := &Result{Schema: ResultSchema, Command: "convert", Scope: scopeString(sel.Scope),
@@ -77,7 +81,7 @@ func Run(ctx context.Context, r storage.Reader, w storage.Writer, sel storage.Se
 			if in >= 0 {
 				errs[b.Source.Path] = append(errs[b.Source.Path], b.Err.Error())
 			} else {
-				res.addError("read", b.Ref.String(), b.Err)
+				res.AddError("read", b.Ref.String(), b.Err)
 			}
 			return nil
 		}
@@ -94,7 +98,7 @@ func Run(ctx context.Context, r storage.Reader, w storage.Writer, sel storage.Se
 		res.Outputs = append(res.Outputs, outputs(outs)...)
 		if err != nil {
 			res.failed++
-			res.addError("write", name, err)
+			res.AddError("write", name, err)
 			if in >= 0 {
 				writeErrs[b.Source.Path] = append(writeErrs[b.Source.Path], name+": write: "+err.Error())
 			}
@@ -107,9 +111,9 @@ func Run(ctx context.Context, r storage.Reader, w storage.Writer, sel storage.Se
 	switch {
 	case err != nil || batches > 0:
 	case len(res.Inputs) == 0:
-		res.addError("read", "", errors.New("selection matched no rows"))
+		res.AddError("read", "", errors.New("selection matched no rows"))
 	case !slices.ContainsFunc(res.Inputs, func(in Input) bool { return in.Status != "skipped" }):
-		res.addError("read", "", errors.New("no recognised input files"))
+		res.AddError("read", "", errors.New("no recognised input files"))
 	}
 	// A file that failed for any table, in parsing or writing, is a failed
 	// input; a parse failure is also an error of its own (write failures
@@ -142,10 +146,10 @@ func Run(ctx context.Context, r storage.Reader, w storage.Writer, sel storage.Se
 		res.Streams = append(res.Streams, tallies[name].streams()...)
 	}
 	if err != nil {
-		res.addError("source", "", err)
+		res.AddError("source", "", err)
 	}
 	if cerr := w.Close(); cerr != nil {
-		res.addError("sink", "", cerr)
+		res.AddError("sink", "", cerr)
 	}
 	if o, ok := w.(interface{ Outputs() []storage.Output }); ok {
 		res.Outputs = append(res.Outputs, outputs(o.Outputs())...)

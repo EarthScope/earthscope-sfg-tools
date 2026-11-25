@@ -7,7 +7,7 @@ NOV770 files (`*NOV770.raw`) hold NovAtel binary logs from a dual-antenna receiv
 | `RANGECMPB`, `RANGECMPB_1` | 140 | RANGECMP: compressed range |
 | `RANGECMP5B`, `RANGECMP5B_1` | 2537 | RANGECMP5: OEM7 compressed range |
 
-The `_1` suffix marks the second antenna (`datamodels.LogSource`). Decoding is done by gnsstools (`codecs/novatel/novatel_binary`, `message_140.go` and `message_2537.go`); nov770/nov770.go selects messages, drops those with no time fix, and groups epochs by log source.
+The `_1` suffix marks the second antenna (`edid.LogSource`). Decoding is done by gnsstools (`codecs/novatel/novatel_binary`, `message_140.go` and `message_2537.go`); nov770/nov770.go selects messages, drops those with no time fix, and groups epochs by log source.
 
 ```mermaid
 flowchart LR

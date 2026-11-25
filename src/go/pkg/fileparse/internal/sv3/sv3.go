@@ -9,8 +9,7 @@
 // correction) and both event times as logged.
 //
 // The file also builds rows from the events (travel times, shots, attitudes,
-// INSPVA, antenna positions); their row types and builders are in
-// datamodels.
+// INSPVA, antenna positions); their row types are in earthscope.
 package sv3
 
 import (
@@ -30,8 +29,9 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/coordinates"
 	"gitlab.com/earthscope/gnsstools/core/gnss/gnsstime"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/novatel"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/novatel"
 )
 
 // sv3TimeBlock is an SV3 time stamp. Common is UNIX seconds, UTC.
@@ -314,12 +314,12 @@ func sv3Pairs(events []Event) []sv3Pair {
 
 // TravelTimes is one travel_times row per ping/reply pair (see sv3Pairs), with
 // the raw range as logged.
-func TravelTimes(events []Event) []datamodels.TWTTRow {
-	var out []datamodels.TWTTRow
+func TravelTimes(events []Event) []earthscope.TWTT {
+	var out []earthscope.TWTT
 	for _, p := range sv3Pairs(events) {
 		r := p.reply.Range
 		snr, tat := float64(r.Diag.SNR), r.TAT/1000
-		out = append(out, datamodels.TWTTRow{
+		out = append(out, earthscope.TWTT{
 			MTID:       r.CN,
 			TTransmit:  time.UnixMicro(p.sent).UTC(),
 			TReceive:   time.UnixMicro(p.recv).UTC(),
@@ -354,9 +354,9 @@ const (
 // builder. The attitude comes from the NOV_INS block, and is null where it
 // was not logged (2024 DFOP00 files), where the Python builder drops the
 // shot. Transducer positions stay null: they need lever arms.
-func Shots(events []Event) []datamodels.CommunityStandardRow {
+func Shots(events []Event) []earthscope.CommunityStandard {
 	var (
-		out                       []datamodels.CommunityStandardRow
+		out                       []earthscope.CommunityStandard
 		tooLong, mismatch, noGNSS int
 	)
 	for _, p := range sv3Pairs(events) {
@@ -377,7 +377,7 @@ func Shots(events []Event) []datamodels.CommunityStandardRow {
 			continue
 		}
 		snr, acc, dbv := float64(r.Diag.SNR), int32(math.Round(float64(r.Diag.XC))), float32(r.Diag.DBV)
-		out = append(out, datamodels.CommunityStandardRow{
+		out = append(out, earthscope.CommunityStandard{
 			MTID:       r.CN,
 			TravelTime: r.Range - r.TAT/1000 - sv3TriggerDelay,
 			TTransmit:  time.UnixMicro(p.sent).UTC(),
@@ -385,8 +385,12 @@ func Shots(events []Event) []datamodels.CommunityStandardRow {
 			ASNR:       &snr,
 			Acc:        &acc,
 			DBV:        &dbv,
-			Transmit:   ping,
-			Receive:    reply,
+			AntX0:      ping.X, AntY0: ping.Y, AntZ0: ping.Z,
+			AntSigX0: ping.SigX, AntSigY0: ping.SigY, AntSigZ0: ping.SigZ,
+			Heading0: ping.Heading, Pitch0: ping.Pitch, Roll0: ping.Roll,
+			AntX1: reply.X, AntY1: reply.Y, AntZ1: reply.Z,
+			AntSigX1: reply.SigX, AntSigY1: reply.SigY, AntSigZ1: reply.SigZ,
+			Heading1: reply.Heading, Pitch1: reply.Pitch, Roll1: reply.Roll,
 		})
 	}
 	slog.Debug("SV3 shots", "shots", len(out), "round_trip_too_long", tooLong, "return_time_mismatch", mismatch,
@@ -394,10 +398,19 @@ func Shots(events []Event) []datamodels.CommunityStandardRow {
 	return out
 }
 
+// epochState is the antenna's state at one end of a shot (ping or reply): its
+// ECEF position and std devs [m], and the platform attitude [deg]. A field is
+// nil when the event did not log it.
+type epochState struct {
+	X, Y, Z              *float64
+	SigX, SigY, SigZ     *float64
+	Heading, Pitch, Roll *float64
+}
+
 // antennaEpoch is e's antenna state: the GNSS block's position and std devs
 // in ECEF, and the NOV_INS attitude. Missing or bad blocks leave nils.
-func antennaEpoch(e *Event) datamodels.AntennaEpoch {
-	var out datamodels.AntennaEpoch
+func antennaEpoch(e *Event) epochState {
+	var out epochState
 	if g, err := e.GNSS(); err == nil && g != nil {
 		if pos, err := antennaPosition(g); err == nil {
 			out.X, out.Y, out.Z = &pos.X, &pos.Y, &pos.Z
@@ -413,9 +426,9 @@ func antennaEpoch(e *Event) datamodels.AntennaEpoch {
 
 // Attitudes is one attitude_ahrs row per distinct AHRS block (consecutive
 // events usually repeat the same block).
-func Attitudes(events []Event) []datamodels.AttitudeAHRSRow {
+func Attitudes(events []Event) []earthscope.AttitudeAHRS {
 	var (
-		out  []datamodels.AttitudeAHRSRow
+		out  []earthscope.AttitudeAHRS
 		last json.Number
 		bad  int
 	)
@@ -434,7 +447,7 @@ func Attitudes(events []Event) []datamodels.AttitudeAHRSRow {
 			continue
 		}
 		last = a.Time.Common
-		r := datamodels.AttitudeAHRSRow{
+		r := earthscope.AttitudeAHRS{
 			Time:           time.UnixMicro(t).UTC(),
 			TimeInstrument: a.Time.Instrument,
 			TimeStartCount: a.Time.StartCount,
@@ -453,11 +466,11 @@ func Attitudes(events []Event) []datamodels.AttitudeAHRSRow {
 }
 
 // INSPVA is one inspva row per distinct NOV_INS block, keyed by its GPS time
-// (events repeat the current block). Blocks with no time fix (time status
-// UNKNOWN) are skipped.
-func INSPVA(events []Event) []datamodels.INSPVARow {
+// (events repeat the current block); the row's time is that time in UTC.
+// Blocks with no time fix (time status UNKNOWN) are skipped.
+func INSPVA(events []Event) []earthscope.INSPVA {
 	var (
-		out            []datamodels.INSPVARow
+		out            []earthscope.INSPVA
 		last           float64
 		bad, unknownTS int
 	)
@@ -476,11 +489,12 @@ func INSPVA(events []Event) []datamodels.INSPVARow {
 			continue
 		}
 		ins, ts := novatel.INSStatusName(b.SolutionType), novatel.TimeStatusName(b.TimeStatus)
-		out = append(out, datamodels.INSPVARow{
-			Time: gnsstime.GPSEpoch().Add(time.Duration(math.Round(b.GPST*1e6)) * time.Microsecond),
+		gps := gnsstime.GPSEpoch().Add(time.Duration(math.Round(b.GPST*1e6)) * time.Microsecond)
+		out = append(out, earthscope.INSPVA{
+			Time: rowutil.UTC(gps),
 			Lat:  b.Latitude, Lon: b.Longitude, Alt: b.HAE,
 			North: b.VX, East: b.VY, Up: b.VZ,
-			Roll: b.R, Pitch: b.P, Azimuth: b.H,
+			Roll: b.R, Pitch: b.P, Heading: b.H,
 			INSStatus: &ins, TimeStatus: &ts,
 		})
 	}
@@ -494,9 +508,9 @@ func INSPVA(events []Event) []datamodels.INSPVARow {
 // keyed by its fix time (events repeat the current block); the first block
 // seen for a time wins. Blocks without a usable position, time or fix
 // quality are skipped and counted.
-func AntennaPositions(events []Event) []datamodels.GNSSAntennaPositionRow {
+func AntennaPositions(events []Event) []earthscope.GNSSAntennaPositions {
 	var (
-		out  []datamodels.GNSSAntennaPositionRow
+		out  []earthscope.GNSSAntennaPositions
 		seen = map[json.Number]bool{}
 		bad  int
 	)
@@ -527,21 +541,21 @@ func AntennaPositions(events []Event) []datamodels.GNSSAntennaPositionRow {
 // longitude and hae, and the ENU std devs rotated to ECEF std devs
 // (correlations dropped). A negative std dev is Sonardyne's -1.0 "not
 // available" sentinel and nulls all three sigmas.
-func antennaPosition(g *sv3GNSSBlock) (datamodels.GNSSAntennaPositionRow, error) {
+func antennaPosition(g *sv3GNSSBlock) (earthscope.GNSSAntennaPositions, error) {
 	if g.Latitude == nil || g.Longitude == nil || g.HAE == nil {
-		return datamodels.GNSSAntennaPositionRow{}, fmt.Errorf("GNSS block without a position")
+		return earthscope.GNSSAntennaPositions{}, fmt.Errorf("GNSS block without a position")
 	}
 	lat, lon, hae := *g.Latitude, *g.Longitude, *g.HAE
 	if math.Abs(lat) > 90 || math.Abs(lon) > 180 || math.Abs(hae) > 1000 || g.Q < 0 || g.Q > 9 {
-		return datamodels.GNSSAntennaPositionRow{}, fmt.Errorf("GNSS block out of range: lat %v lon %v hae %v q %d", lat, lon, hae, g.Q)
+		return earthscope.GNSSAntennaPositions{}, fmt.Errorf("GNSS block out of range: lat %v lon %v hae %v q %d", lat, lon, hae, g.Q)
 	}
 	t, err := sv3UnixMicros(g.Time.Common)
 	if err != nil {
-		return datamodels.GNSSAntennaPositionRow{}, err
+		return earthscope.GNSSAntennaPositions{}, err
 	}
 	geo := coordinates.GeodeticCoord{Latitude: lat * math.Pi / 180, Longitude: lon * math.Pi / 180, Height: hae}
 	ecef := coordinates.GeodeticToECEF(geo)
-	r := datamodels.GNSSAntennaPositionRow{
+	r := earthscope.GNSSAntennaPositions{
 		Time: time.UnixMicro(t).UTC(),
 		X:    ecef[0], Y: ecef[1], Z: ecef[2],
 		Q: g.Q,

@@ -6,7 +6,11 @@
 // Batch's time span (catalog.Table.Replace), so writing the same rows again
 // leaves one copy of them.
 //
-// Layering: storage/iceberg imports catalog and storage, not convert or cmd.
+// The catalog itself (package internal/catalog) is internal: the rest of the
+// module reaches Iceberg only through Config and *Iceberg.
+//
+// Layering: storage/iceberg imports storage and its internal catalog, not
+// convert or cmd.
 package iceberg
 
 import (
@@ -14,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -24,9 +29,10 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/catalog"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg/internal/catalog"
 )
 
 // KindIceberg is the Kind of the Outputs the Writer reports.
@@ -81,7 +87,7 @@ func Properties(props map[string]string) Option {
 // not safe for concurrent use.
 type Iceberg struct {
 	cfg   catalog.Config
-	def   catalog.CatalogDef
+	def   schema.CatalogDef
 	cat   *catalog.Catalog
 	props map[string]string
 
@@ -104,27 +110,28 @@ var (
 // error naming it, checked before Build creates or evolves anything. It
 // stops a development warehouse given without its DatabasePrefix from
 // evolving and writing production's tables of the same names.
-func New(ctx context.Context, cfg catalog.Config, def catalog.CatalogDef, opts ...Option) (*Iceberg, error) {
+func New(ctx context.Context, cfg Config, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
 	var o options
 	for _, opt := range opts {
 		opt(&o)
 	}
+	ic := cfg.internal()
 	if o.region != "" {
-		cfg.Region = o.region
+		ic.Region = o.region
 	}
 	if o.catalogID != "" {
-		cfg.CatalogID = o.catalogID
+		ic.CatalogID = o.catalogID
 	}
 	if o.prefixSet {
-		cfg.DatabasePrefix = o.prefix
+		ic.DatabasePrefix = o.prefix
 	}
-	if err := cfg.Validate(); err != nil {
+	if err := ic.Validate(); err != nil {
 		return nil, err
 	}
-	guard := o.create && cfg.Warehouse != ""
+	guard := o.create && ic.Warehouse != ""
 	if guard {
 		// Check the tables that exist before Build evolves any of them.
-		if err := checkExisting(ctx, cfg, def); err != nil {
+		if err := checkExisting(ctx, ic, def); err != nil {
 			return nil, err
 		}
 	}
@@ -133,26 +140,26 @@ func New(ctx context.Context, cfg catalog.Config, def catalog.CatalogDef, opts .
 		err error
 	)
 	if o.create {
-		cat, err = catalog.Build(ctx, cfg, def)
+		cat, err = catalog.Build(ctx, ic, def)
 	} else {
-		cat, err = catalog.Load(ctx, cfg, def)
+		cat, err = catalog.Load(ctx, ic, def)
 	}
 	if err != nil {
 		return nil, err
 	}
 	if guard {
-		if err := checkLocations(cat, cfg); err != nil {
+		if err := checkLocations(cat, ic); err != nil {
 			cat.Close()
 			return nil, err
 		}
 	}
-	return &Iceberg{cfg: cfg, def: def, cat: cat, props: o.props}, nil
+	return &Iceberg{cfg: ic, def: def, cat: cat, props: o.props}, nil
 }
 
 // checkExisting loads (creating and evolving nothing) the tables of def that
 // cfg's catalog already holds and checks their locations (checkLocations).
 // A Local warehouse with no catalog yet holds no tables.
-func checkExisting(ctx context.Context, cfg catalog.Config, def catalog.CatalogDef) error {
+func checkExisting(ctx context.Context, cfg catalog.Config, def schema.CatalogDef) error {
 	cat, err := catalog.Load(ctx, cfg, def)
 	if err != nil {
 		if cfg.Kind == catalog.Local {
@@ -237,19 +244,15 @@ func normLocation(loc string) ([]string, error) {
 }
 
 // NewLocal connects to the local catalog in warehouse directory dir.
-func NewLocal(ctx context.Context, dir string, def catalog.CatalogDef, opts ...Option) (*Iceberg, error) {
-	return New(ctx, catalog.LocalConfig(dir), def, opts...)
+func NewLocal(ctx context.Context, dir string, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
+	return New(ctx, LocalConfig(dir), def, opts...)
 }
 
 // NewGlue connects to the AWS Glue catalog placing tables under the S3
 // prefix warehouse.
-func NewGlue(ctx context.Context, warehouse string, def catalog.CatalogDef, opts ...Option) (*Iceberg, error) {
-	return New(ctx, catalog.GlueConfig(warehouse), def, opts...)
+func NewGlue(ctx context.Context, warehouse string, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
+	return New(ctx, GlueConfig(warehouse), def, opts...)
 }
-
-// Catalog is the underlying connection, for callers that need more than
-// reading and writing (snapshot inspection). It is closed by Close.
-func (i *Iceberg) Catalog() *catalog.Catalog { return i.cat }
 
 // Close closes the catalog's connections. It may be called more than once.
 func (i *Iceberg) Close() error {
@@ -257,17 +260,71 @@ func (i *Iceberg) Close() error {
 	return i.closeErr
 }
 
-func (i *Iceberg) has(ref catalog.TableRef) bool {
-	return slices.ContainsFunc(i.def.Refs(), func(r catalog.TableRef) bool {
+// Namespace is the Iceberg namespace of the database the definition names
+// database: the connection's DatabasePrefix + database.
+func (i *Iceberg) Namespace(database string) string { return i.cfg.Namespace(database) }
+
+// SnapshotProperties are the summary properties of ref's current snapshot,
+// as of the connection's last read or commit of the table (e.g. the
+// storage.PropSourceSHA256 a Write recorded). It is an error if the catalog
+// does not hold the table or the table has no snapshot.
+func (i *Iceberg) SnapshotProperties(ctx context.Context, ref schema.TableRef) (map[string]string, error) {
+	tbl, err := i.cat.TableOf(ref)
+	if err != nil {
+		return nil, err
+	}
+	snap := tbl.Iceberg().CurrentSnapshot()
+	if snap == nil || snap.Summary == nil {
+		return nil, fmt.Errorf("%s: no current snapshot", ref)
+	}
+	return maps.Clone(snap.Summary.Properties), nil
+}
+
+// StreamRows is the number of rows of each stream_edid in ref's table,
+// scanning the whole table at the connection's current snapshot of it.
+func (i *Iceberg) StreamRows(ctx context.Context, ref schema.TableRef) (map[string]int64, error) {
+	tbl, err := i.cat.TableOf(ref)
+	if err != nil {
+		return nil, err
+	}
+	sc, batches, err := tbl.Scan(ctx, nil, []string{schema.StreamEDID})
+	if err != nil {
+		return nil, err
+	}
+	if sc.NumFields() != 1 {
+		return nil, fmt.Errorf("%s: want one %s column", ref, schema.StreamEDID)
+	}
+	out := map[string]int64{}
+	for rec, err := range batches {
+		if err != nil {
+			return nil, err
+		}
+		edids, ok := rec.Column(0).(*array.String)
+		if !ok {
+			rec.Release()
+			return nil, fmt.Errorf("%s: %s is %s, want a string", ref, schema.StreamEDID, rec.Column(0).DataType())
+		}
+		for r := range edids.Len() {
+			if edids.IsValid(r) {
+				out[edids.Value(r)]++
+			}
+		}
+		rec.Release()
+	}
+	return out, nil
+}
+
+func (i *Iceberg) has(ref schema.TableRef) bool {
+	return slices.ContainsFunc(i.def.Refs(), func(r schema.TableRef) bool {
 		return r.Database == ref.Database && r.Def.Name == ref.Def.Name
 	})
 }
 
 // Tables are the tables of the definition, in declaration order.
-func (i *Iceberg) Tables() []catalog.TableRef { return i.def.Refs() }
+func (i *Iceberg) Tables() []schema.TableRef { return i.def.Refs() }
 
 // Accepts reports whether the definition holds ref.
-func (i *Iceberg) Accepts(ref catalog.TableRef) bool { return i.has(ref) }
+func (i *Iceberg) Accepts(ref schema.TableRef) bool { return i.has(ref) }
 
 // Write replaces b's streams over b's time span in b's table, as one
 // snapshot recording b.Source (path and SHA-256) when set. A Batch with no
@@ -324,11 +381,11 @@ func (i *Iceberg) Read(ctx context.Context, sel storage.Selection, yield func(st
 }
 
 // selected is sel.Tables within the definition, or all of it.
-func (i *Iceberg) selected(sel storage.Selection) []catalog.TableRef {
+func (i *Iceberg) selected(sel storage.Selection) []schema.TableRef {
 	if len(sel.Tables) == 0 {
 		return i.Tables()
 	}
-	var out []catalog.TableRef
+	var out []schema.TableRef
 	for _, ref := range sel.Tables {
 		if i.has(ref) {
 			out = append(out, ref)
@@ -337,7 +394,7 @@ func (i *Iceberg) selected(sel storage.Selection) []catalog.TableRef {
 	return out
 }
 
-func (i *Iceberg) readTable(ctx context.Context, ref catalog.TableRef, sel storage.Selection, yield func(storage.Batch) error) error {
+func (i *Iceberg) readTable(ctx context.Context, ref schema.TableRef, sel storage.Selection, yield func(storage.Batch) error) error {
 	fail := func(err error) error { return yield(storage.Batch{Ref: ref, Err: err}) }
 	tbl, err := i.cat.TableOf(ref)
 	if err != nil {
@@ -346,7 +403,7 @@ func (i *Iceberg) readTable(ctx context.Context, ref catalog.TableRef, sel stora
 	def := tbl.Def()
 	// The streams and their time spans, from two columns.
 	spanSel := sel
-	spanSel.Columns = []string{catalog.StreamEDIDName, def.TimeColumn}
+	spanSel.Columns = []string{schema.StreamEDID, def.TimeColumn}
 	spans, err := streamSpans(ctx, tbl, spanSel, def)
 	if err != nil {
 		return fail(err)
@@ -370,7 +427,7 @@ func (i *Iceberg) readTable(ctx context.Context, ref catalog.TableRef, sel stora
 			if w := sel.Window; w != nil {
 				lo, hi = max(lo, int64(w.Min)), min(hi, int64(w.Max))
 			}
-			one.Window = &catalog.Window{Min: arrow.Timestamp(lo), Max: arrow.Timestamp(hi)}
+			one.Window = &storage.Window{Min: arrow.Timestamp(lo), Max: arrow.Timestamp(hi)}
 			rows, err := scanTable(ctx, tbl, one, def)
 			if err != nil {
 				if err := fail(fmt.Errorf("%s from %s: %w", st.edid, time.UnixMicro(lo).UTC().Format(time.RFC3339), err)); err != nil {
@@ -398,20 +455,20 @@ type span struct {
 
 // streamSpans is the streams sel selects from tbl with their time spans,
 // ordered by stream_edid; sel.Columns are stream_edid and the time column.
-func streamSpans(ctx context.Context, tbl *catalog.Table, sel storage.Selection, def catalog.TableDef) ([]span, error) {
+func streamSpans(ctx context.Context, tbl *catalog.Table, sel storage.Selection, def schema.TableDef) ([]span, error) {
 	filter, err := sel.Filter(def)
 	if err != nil {
 		return nil, err
 	}
-	schema, batches, err := tbl.Scan(ctx, filter, sel.Columns)
+	sc, batches, err := tbl.Scan(ctx, filter, sel.Columns)
 	if err != nil {
 		return nil, err
 	}
-	ei, ti := schema.FieldIndices(catalog.StreamEDIDName), schema.FieldIndices(def.TimeColumn)
+	ei, ti := sc.FieldIndices(schema.StreamEDID), sc.FieldIndices(def.TimeColumn)
 	if len(ei) != 1 || len(ti) != 1 {
-		return nil, fmt.Errorf("%s: want one %s and one %s column", def.Name, catalog.StreamEDIDName, def.TimeColumn)
+		return nil, fmt.Errorf("%s: want one %s and one %s column", def.Name, schema.StreamEDID, def.TimeColumn)
 	}
-	tt, ok := schema.Field(ti[0]).Type.(*arrow.TimestampType)
+	tt, ok := sc.Field(ti[0]).Type.(*arrow.TimestampType)
 	if !ok {
 		return nil, fmt.Errorf("%s: %s is not a timestamp column", def.Name, def.TimeColumn)
 	}
@@ -466,12 +523,12 @@ func streamSpans(ctx context.Context, tbl *catalog.Table, sel storage.Selection,
 }
 
 // scanTable reads the rows sel selects from tbl into one table.
-func scanTable(ctx context.Context, tbl *catalog.Table, sel storage.Selection, def catalog.TableDef) (arrow.Table, error) {
+func scanTable(ctx context.Context, tbl *catalog.Table, sel storage.Selection, def schema.TableDef) (arrow.Table, error) {
 	filter, err := sel.Filter(def)
 	if err != nil {
 		return nil, err
 	}
-	schema, batches, err := tbl.Scan(ctx, filter, sel.Columns)
+	sc, batches, err := tbl.Scan(ctx, filter, sel.Columns)
 	if err != nil {
 		return nil, err
 	}
@@ -487,5 +544,5 @@ func scanTable(ctx context.Context, tbl *catalog.Table, sel storage.Selection, d
 		}
 		recs = append(recs, rec)
 	}
-	return array.NewTableFromRecords(schema, recs), nil
+	return array.NewTableFromRecords(sc, recs), nil
 }

@@ -21,9 +21,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/datamodels"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/edid"
-	"github.com/EarthScope/es_sfgtools/src/golangtools/pkg/fileparse/internal/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 )
 
 // yearRe finds the profile year in a file name: a 4-digit 19xx/20xx token
@@ -43,26 +42,29 @@ func ctdProfileTime(path string) (time.Time, error) {
 	return time.Date(year, time.January, 1, 0, 0, 0, 0, time.UTC), nil
 }
 
-// ParseCTD parses the CTD profile at path into sound_speed rows. Lines that are not two numbers, or whose depth
-// is above the surface, are skipped and counted.
-func ParseCTD(path string, src edid.LogSource) ([]datamodels.SoundSpeedRow, error) {
+// ParseCTD parses the CTD profile at path into sound_speed rows (SoundSpeed,
+// CTDCTD). Lines that are not two numbers, or whose depth is above the
+// surface, are skipped and counted.
+func ParseCTD(path string) (parsed.ParseResults, error) {
+	res := parsed.New(path, earthscope.FileTypeCTD)
 	at, err := ctdProfileTime(path)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	rs, bad, err := readProfile(path, at)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	slog.Debug("parsed CTD", "file", filepath.Base(path), "rows", len(rs), "bad_lines", bad,
 		"time", at.Format(time.DateOnly))
 	for i := range rs {
-		rs[i].LogSource = datamodels.CTDCTD
+		rs[i].LogSource = earthscope.CTDCTD
 	}
-	return rowutil.Filter(rs, src, func(r datamodels.SoundSpeedRow) edid.LogSource { return r.LogSource }), nil
+	parsed.Add(&res, rs...)
+	return res, nil
 }
 
-func readProfile(path string, at time.Time) (rs []datamodels.SoundSpeedRow, bad int, err error) {
+func readProfile(path string, at time.Time) (rs []earthscope.SoundSpeed, bad int, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -90,7 +92,7 @@ func readProfile(path string, at time.Time) (rs []datamodels.SoundSpeedRow, bad 
 		if depth == 0 {
 			depth = 0 // the surface line flips to -0
 		}
-		rs = append(rs, datamodels.SoundSpeedRow{Time: at, Depth: depth, Speed: s})
+		rs = append(rs, earthscope.SoundSpeed{Time: at, Depth: depth, Speed: s})
 	}
 	return rs, bad, sc.Err()
 }

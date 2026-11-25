@@ -145,16 +145,3 @@ def nov770_to_gnss_observations(
     suffixes = tuple(f".NOV770.{name}" for name in _NOV770_NAMES[antenna])
     keep = [s.endswith(suffixes) for s in table["stream_edid"].to_pylist()]
     return table.filter(pa.array(keep, pa.bool_()))
-
-
-def novatel_ascii_to_gnss_observations(source: str | Path, scope: Scope) -> pa.Table:
-    """Parse a NovAtel ASCII (RANGEA) log into GNSS observations.
-
-    Returns an empty table with the ``gnss_observations`` columns
-    (:data:`GNSS_OBSERVATIONS_SCHEMA`) if the file has no rows.
-    """
-    tables = _run_level0(source, "NVA", scope, log_source="NVA.RANGEA")
-    table = tables.get(_GNSS_OBSERVATIONS)
-    if table is None:
-        return GNSS_OBSERVATIONS_SCHEMA.empty_table()
-    return table
