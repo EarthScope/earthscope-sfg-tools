@@ -30,8 +30,8 @@ jobs:
         run: pixi run format-check
 
       - name: compile Go binaries
-        run: pixi run -e tiledb build-go
+        run: pixi run build-go
 
       - name: Run tests
-        run: pixi run -e tiledb test
+        run: pixi run test
 

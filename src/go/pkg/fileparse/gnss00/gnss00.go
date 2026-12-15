@@ -12,7 +12,6 @@
 package gnss00
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
@@ -26,10 +25,11 @@ import (
 
 	"gitlab.com/earthscope/gnsstools/core/coordinates"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/gpsa"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/rowutil"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/utils/gpsa"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/utils/rowutil"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // pdopWindow is how far a GSA may lie from a GGA (by packet time) for its
@@ -58,8 +58,8 @@ type sentence struct {
 //     parse are skipped and counted.
 //
 // Sentences with a bad or missing checksum are dropped and counted.
-func Parse(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeGNSS00)
+func Parse(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeGNSS00)
 	sentences, badSum, err := readGNSS00File(path)
 	if err != nil {
 		return res, err
@@ -70,31 +70,31 @@ func Parse(path string) (parsed.ParseResults, error) {
 	positions, noFixGGA, badGGA := antennaPositions(sentences)
 	slog.Debug("parsed GNSS00 GGA", "file", name, "fixes", len(positions), "no_fix", noFixGGA, "bad_gga", badGGA)
 	for i := range positions {
-		positions[i].LogSource = earthscope.GNSS00GNSSPSEUDO
+		positions[i].LogSource = fileid.GNSS00GNSSPSEUDO
 	}
 
 	sats, badGSV := satellitesInView(sentences)
 	slog.Debug("parsed GNSS00 GSV", "file", name, "rows", len(sats), "bad_gsv", badGSV)
 	for i := range sats {
-		sats[i].LogSource = earthscope.GNSS00GSV
+		sats[i].LogSource = fileid.GNSS00GSV
 	}
 
 	dop, noFixGSA, badGSA := dops(sentences)
 	slog.Debug("parsed GNSS00 GSA", "file", name, "rows", len(dop), "no_fix", noFixGSA, "bad_gsa", badGSA)
 	for i := range dop {
-		dop[i].LogSource = earthscope.GNSS00GSA
+		dop[i].LogSource = fileid.GNSS00GSA
 	}
 
 	cs, noFixVTG, badVTG := courseSpeeds(sentences)
 	slog.Debug("parsed GNSS00 VTG", "file", name, "rows", len(cs), "no_fix", noFixVTG, "bad_vtg", badVTG)
 	for i := range cs {
-		cs[i].LogSource = earthscope.GNSS00VTG
+		cs[i].LogSource = fileid.GNSS00VTG
 	}
 
-	parsed.Add(&res, positions...)
-	parsed.Add(&res, sats...)
-	parsed.Add(&res, dop...)
-	parsed.Add(&res, cs...)
+	fileparse.AddAll(&res, positions)
+	fileparse.AddAll(&res, sats)
+	fileparse.AddAll(&res, dop)
+	fileparse.AddAll(&res, cs)
 	return res, nil
 }
 
@@ -111,30 +111,22 @@ func readGNSS00File(path string) ([]sentence, int, error) {
 // readSentences reads the NMEA sentences of a GPSA stream, dropping those
 // with a bad or missing checksum.
 func readSentences(r io.Reader) (out []sentence, badSum int, err error) {
-	g := gpsa.NewReader(r)
-	for {
-		p, err := g.Next()
-		if errors.Is(err, io.EOF) {
-			return out, badSum, nil
+	_, err = gpsa.Lines(r, func(at time.Time, line string) {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "$") {
+			return
 		}
-		if err != nil {
-			return nil, 0, err
+		body, ok := checksum(line)
+		if !ok {
+			badSum++
+			return
 		}
-		at := time.UnixMicro(int64(p.CommonTime)).UTC()
-		sc := bufio.NewScanner(strings.NewReader(string(p.Data)))
-		for sc.Scan() {
-			line := strings.TrimSpace(sc.Text())
-			if !strings.HasPrefix(line, "$") {
-				continue
-			}
-			body, ok := checksum(line)
-			if !ok {
-				badSum++
-				continue
-			}
-			out = append(out, sentence{at: at, fields: strings.Split(body, ",")})
-		}
+		out = append(out, sentence{at: at, fields: strings.Split(body, ",")})
+	})
+	if err != nil {
+		return nil, 0, err
 	}
+	return out, badSum, nil
 }
 
 // checksum verifies an NMEA sentence "$<body>*hh" and returns "$<body>".
@@ -165,7 +157,7 @@ func talkerType(fields []string) string {
 
 // antennaPositions is one row per GGA fix time. noFix counts GGA reporting
 // quality 0 or no position; bad counts GGA that do not parse.
-func antennaPositions(sentences []sentence) (rs []earthscope.GNSSAntennaPositions, noFix, bad int) {
+func antennaPositions(sentences []sentence) (rs []schema.GNSSAntennaPositions, noFix, bad int) {
 	var (
 		lastGSA *sentence
 		seen    = map[time.Time]bool{}
@@ -201,17 +193,17 @@ var errNoFix = errors.New("GGA without a fix")
 // The height above the ellipsoid is alt + sep. The date, which GGA does not
 // carry, is the packet's, moved a day either way if that brings the fix
 // closer to the packet time (fixes either side of midnight).
-func gga(s *sentence) (earthscope.GNSSAntennaPositions, error) {
+func gga(s *sentence) (schema.GNSSAntennaPositions, error) {
 	f := s.fields
 	if len(f) < 12 {
-		return earthscope.GNSSAntennaPositions{}, fmt.Errorf("GGA has %d fields", len(f))
+		return schema.GNSSAntennaPositions{}, fmt.Errorf("GGA has %d fields", len(f))
 	}
 	q, err := strconv.Atoi(f[6])
 	if err != nil || q < 0 || q > 9 {
-		return earthscope.GNSSAntennaPositions{}, fmt.Errorf("GGA quality %q", f[6])
+		return schema.GNSSAntennaPositions{}, fmt.Errorf("GGA quality %q", f[6])
 	}
 	if q == 0 || f[2] == "" || f[4] == "" {
-		return earthscope.GNSSAntennaPositions{}, errNoFix
+		return schema.GNSSAntennaPositions{}, errNoFix
 	}
 	t, err1 := fixTime(f[1], s.at)
 	lat, err2 := degrees(f[2], f[3], "N", "S", 2)
@@ -219,16 +211,16 @@ func gga(s *sentence) (earthscope.GNSSAntennaPositions, error) {
 	alt, err4 := strconv.ParseFloat(f[9], 64)
 	sep, err5 := strconv.ParseFloat(f[11], 64)
 	if err := errors.Join(err1, err2, err3, err4, err5); err != nil {
-		return earthscope.GNSSAntennaPositions{}, err
+		return schema.GNSSAntennaPositions{}, err
 	}
 	hae := alt + sep
 	if math.Abs(lat) > 90 || math.Abs(lon) > 180 || math.Abs(hae) > 1000 {
-		return earthscope.GNSSAntennaPositions{}, fmt.Errorf("GGA out of range: lat %v lon %v hae %v", lat, lon, hae)
+		return schema.GNSSAntennaPositions{}, fmt.Errorf("GGA out of range: lat %v lon %v hae %v", lat, lon, hae)
 	}
 	ecef := coordinates.GeodeticToECEF(coordinates.GeodeticCoord{
 		Latitude: lat * math.Pi / 180, Longitude: lon * math.Pi / 180, Height: hae,
 	})
-	r := earthscope.GNSSAntennaPositions{
+	r := schema.GNSSAntennaPositions{
 		Time: t,
 		X:    ecef[0], Y: ecef[1], Z: ecef[2],
 		Q: int32(q),
@@ -324,7 +316,7 @@ func optFloat(v string) (*float64, error) {
 // their group's first sentence (num 1); a group whose first sentence is
 // missing takes its own sentence's time. bad counts sentences and satellite
 // entries that do not parse.
-func satellitesInView(sentences []sentence) (rs []earthscope.GNSSSatellitesInView, bad int) {
+func satellitesInView(sentences []sentence) (rs []schema.GNSSSatellitesInView, bad int) {
 	var groupTime time.Time
 	for i := range sentences {
 		s := &sentences[i]
@@ -360,7 +352,7 @@ func satellitesInView(sentences []sentence) (rs []earthscope.GNSSSatellitesInVie
 				bad++
 				continue
 			}
-			rs = append(rs, earthscope.GNSSSatellitesInView{
+			rs = append(rs, schema.GNSSSatellitesInView{
 				Time: at, Talker: tk, SatsInView: int32(inView), PRN: int32(prn),
 				Elevation: el, Azimuth: az, SNR: snr,
 			})
@@ -372,7 +364,7 @@ func satellitesInView(sentences []sentence) (rs []earthscope.GNSSSatellitesInVie
 // dops is one row per GSA sentence:
 // $GPGSA,mode,fix,sv1..sv12,pdop,hdop,vdop. noFix counts GSA with no DOP;
 // bad counts GSA that do not parse.
-func dops(sentences []sentence) (rs []earthscope.GNSSDOP, noFix, bad int) {
+func dops(sentences []sentence) (rs []schema.GNSSDOP, noFix, bad int) {
 	for i := range sentences {
 		s := &sentences[i]
 		f := s.fields
@@ -401,7 +393,7 @@ func dops(sentences []sentence) (rs []earthscope.GNSSDOP, noFix, bad int) {
 				used = append(used, strings.TrimLeft(sv, "0"))
 			}
 		}
-		rs = append(rs, earthscope.GNSSDOP{
+		rs = append(rs, schema.GNSSDOP{
 			Time: s.at, Talker: talker(f), Mode: rowutil.OptString(f[1]), FixType: int32(fix),
 			SatellitesUsed: strings.Join(used, ","), NumberUsed: int32(len(used)),
 			PDOP: pdop, HDOP: hdop, VDOP: vdop,
@@ -413,7 +405,7 @@ func dops(sentences []sentence) (rs []earthscope.GNSSDOP, noFix, bad int) {
 // courseSpeeds is one row per VTG sentence:
 // $GPVTG,course,T,course,M,speed,N,speed,K[,mode]. noFix counts VTG with
 // neither course nor speed; bad counts VTG that do not parse.
-func courseSpeeds(sentences []sentence) (rs []earthscope.GNSSCourseSpeed, noFix, bad int) {
+func courseSpeeds(sentences []sentence) (rs []schema.GNSSCourseSpeed, noFix, bad int) {
 	for i := range sentences {
 		s := &sentences[i]
 		f := s.fields
@@ -440,7 +432,7 @@ func courseSpeeds(sentences []sentence) (rs []earthscope.GNSSCourseSpeed, noFix,
 		if len(f) > 9 {
 			mode = rowutil.OptString(f[9])
 		}
-		rs = append(rs, earthscope.GNSSCourseSpeed{
+		rs = append(rs, schema.GNSSCourseSpeed{
 			Time: s.at, Talker: talker(f), CourseTrue: cTrue, CourseMagnetic: cMag,
 			SpeedKnots: knots, SpeedKmh: kmh, Mode: mode,
 		})

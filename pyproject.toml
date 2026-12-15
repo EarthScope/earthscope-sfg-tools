@@ -13,7 +13,8 @@ dependencies = [
   "pydantic>=2.7",
   "pymap3d>=3.1",
   "matplotlib>=3.10.9,<4",
-  "cloudpathlib>=0.24.0,<0.25"
+  "cloudpathlib>=0.24.0,<0.25",
+  "pyarrow>=17",  # the sfg SDK reads sfg's Arrow output
 ]
 name = "earthscope-sfg-tools"
 requires-python = ">= 3.11"
@@ -23,8 +24,7 @@ version = "0.2.1"
 sfg-catalog = "earthscope_sfg_tools.catalog.cli:main"
 
 [project.optional-dependencies]
-tiledb = ["tiledb>=0.30"]
-iceberg = ["pyiceberg[pyiceberg-core]>=0.12", "pyarrow>=17"]
+iceberg = ["pyiceberg[pyiceberg-core]>=0.12"]
 docs = ["myst-parser>=5.1.0"]
 
 [build-system]
@@ -32,12 +32,15 @@ build-backend = "hatchling.build"
 requires = ["hatchling"]
 
 [tool.hatch.build.targets.wheel]
-# The Go `sfg` binary is compiled and force-included into the wheel by the
-# custom build hook (hatch_build.py) at build time, landing at
-# earthscope_sfg_tools/go/build/ where go_utils.find_binary() resolves it.
-# This means a plain `pip`/`uv install` no longer needs the manual
-# `pixi run build-go` step. Building requires Go at build time (no CGO).
+# hatch_build.py compiles the Go `sfg` binary for one platform (SFG_GOOS /
+# SFG_GOARCH, default this machine) into earthscope_sfg_tools/bin/ and tags
+# the wheel for that platform. scripts/build_wheels.sh builds every platform.
 packages = ["src/earthscope_sfg_tools"]
+
+[tool.hatch.build.targets.sdist]
+# The sdist carries the Go source, so a wheel built from it compiles sfg.
+include = ["src/", "tests/", "hatch_build.py", "README.md", "LICENSE"]
+exclude = ["src/go/build/", "src/go/sfg", "__pycache__"]
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "hatch_build.py"
@@ -60,19 +63,12 @@ ipykernel = ">=7.4.0,<8"
 [tool.pixi.pypi-dependencies]
 earthscope_sfg_tools = { path = ".", editable = true }
 
-[tool.pixi.feature.tiledb.dependencies]
-tiledb = ">=2.27"
-
-[tool.pixi.feature.tiledb.pypi-dependencies]
-tiledb = ">=0.30"
-
 [tool.pixi.feature.jupyter.dependencies]
 jupyter = ">=1.1.1"
 
 [tool.pixi.environments]
 default = { features = [], solve-group = "default" }
-tiledb = { features = ["tiledb"], solve-group = "default" }
-geolab = { features = ["jupyter","tiledb"], solve-group = "default" }
+geolab = { features = ["jupyter"], solve-group = "default" }
 
 
 [tool.pixi.tasks]

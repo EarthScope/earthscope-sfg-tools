@@ -1,6 +1,6 @@
 // Command gen_readme rewrites the mermaid diagram in pkg/README.md from the
 // log sources declared in package earthscope. It first runs
-// earthscope.CheckDefinitions and fileparse.CheckRegistry. With -check it changes nothing and exits 1 if
+// earthscope.CheckDefinitions and registry.CheckRegistry. With -check it changes nothing and exits 1 if
 // the diagram is out of date. Run it from src/go.
 package main
 
@@ -13,8 +13,8 @@ import (
 	"strings"
 
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/registry"
 )
 
 const (
@@ -36,7 +36,7 @@ func run(check bool) error {
 	if err := earthscope.CheckDefinitions(); err != nil {
 		return err
 	}
-	if err := fileparse.CheckRegistry(); err != nil {
+	if err := registry.CheckRegistry(); err != nil {
 		return err
 	}
 	data, err := os.ReadFile(readme)
@@ -69,8 +69,8 @@ func run(check bool) error {
 // It is generated from the Sources of earthscope.GNSSA_L0's tables, in their order, so
 // the README diagram cannot drift from what the parsers stamp.
 func sourcesMermaid() string {
-	var fileTypes []string
-	tableOf := map[string][]string{} // file type -> tables, in order
+	var fileTypes []fileid.InputFileType
+	tableOf := map[fileid.InputFileType][]string{} // file type -> tables, in order
 	for _, t := range earthscope.GNSSA_L0.Tables {
 		for _, s := range t.Sources {
 			if !slices.Contains(fileTypes, s.FileType) {
@@ -104,7 +104,7 @@ func sourcesMermaid() string {
 	line("    %%%% Table -> log source (labelled file type · log source)")
 	for _, t := range earthscope.GNSSA_L0.Tables {
 		for _, s := range t.Sources {
-			line("    %s --> %s([%s · %s])", t.Name, nodeID(s), s.FileType, s.Name)
+			line("    %s --> %s([%s · %s])", t.Name, nodeID(s), s.FileType, s.LogType)
 		}
 	}
 	return b.String()
@@ -113,6 +113,6 @@ func sourcesMermaid() string {
 var nonWord = regexp.MustCompile(`[^A-Za-z0-9_]`)
 
 // nodeID is a log source's mermaid node ID, unique per (file type, name).
-func nodeID(s edid.LogSource) string {
-	return nonWord.ReplaceAllString(s.FileType+"_"+s.Name, "_")
+func nodeID(s fileid.LogSource) string {
+	return nonWord.ReplaceAllString(string(s.FileType)+"_"+string(s.LogType), "_")
 }

@@ -19,7 +19,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -33,7 +32,7 @@ import (
 
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/convert"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/ahrs00"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/ctd"
@@ -41,8 +40,8 @@ import (
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/gnss00"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/nov000"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/nov770"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/qcpin"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/registry"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/tcvr00"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
@@ -53,9 +52,10 @@ import (
 const (
 	rawDir      = "/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/cascadia-gorda/GCC1/2022_A_1065/raw"
 	icebergRoot = "/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/iceberg"
+	outRoot     = "/tmp/sfg-slt1-rinex"
 )
 
-var scope = edid.Scope{Network: "cascadia-gorda", Station: "GCC1", Campaign: "2022_A_1065"}
+var scope = fileid.Scope{Network: "cascadia-gorda", Station: "GCC1", Campaign: "2022_A_1065"}
 
 // target is one catalog the run writes to and reads from.
 type target struct {
@@ -112,8 +112,8 @@ func ingest(ctx context.Context, t target) error {
 
 	// 2. Connect to the catalog, creating every Level 0 table that is missing
 	// (and adding new optional columns to existing ones).
-	w, err := iceberg.New(ctx, t.cfg, earthscope.SFG.Only(earthscope.GNSSA_L0.Refs()...),
-		iceberg.Create(), iceberg.DatabasePrefix(t.prefix))
+	w, err := iceberg.New(ctx, prefixed(t.cfg, t.prefix), earthscope.SFG.Only(earthscope.GNSSA_L0.Refs()...),
+		iceberg.Create())
 	if err != nil {
 		return err
 	}
@@ -163,9 +163,9 @@ func ingest(ctx context.Context, t target) error {
 // fileType is the file type whose name pattern matches path's base name, or
 // "" if none does.
 func fileType(path string) string {
-	for ft, pattern := range fileparse.Patterns {
+	for ft, pattern := range registry.Patterns {
 		if ok, _ := filepath.Match(pattern, filepath.Base(path)); ok {
-			return ft
+			return string(ft)
 		}
 	}
 	return ""
@@ -181,47 +181,47 @@ func ingestFile(ctx context.Context, w *iceberg.Iceberg, ft string, src storage.
 			errs = append(errs, err)
 		}
 	}
-	parse := func(f func(string) (parsed.ParseResults, error)) parsed.ParseResults {
+	parse := func(f func(string) (fileparse.ParseResults, error)) fileparse.ParseResults {
 		res, err := f(src.Path)
 		add(err)
 		return res
 	}
 	switch ft {
-	case earthscope.FileTypeNOV000:
+	case string(fileid.FileTypeNOV000):
 		res := parse(nov000.Parse)
-		add(load(ctx, w, src, earthscope.GNSSObsTable, res))
-		add(load(ctx, w, src, earthscope.INSPVATable, res))
-		add(load(ctx, w, src, earthscope.INSSTDEVTable, res))
-	case earthscope.FileTypeNOV770:
-		add(load(ctx, w, src, earthscope.GNSSObsTable, parse(nov770.Parse)))
-	case earthscope.FileTypeDFOP00:
+		add(load(ctx, w, src, schema.GNSSObsTable, res))
+		add(load(ctx, w, src, schema.INSPVATable, res))
+		add(load(ctx, w, src, schema.INSSTDEVTable, res))
+	case string(fileid.FileTypeNOV770):
+		add(load(ctx, w, src, schema.GNSSObsTable, parse(nov770.Parse)))
+	case string(fileid.FileTypeDFOP00):
 		res := parse(dfop00.Parse)
-		add(load(ctx, w, src, earthscope.TWTTTable, res))
-		add(load(ctx, w, src, earthscope.INSPVATable, res))
-		add(load(ctx, w, src, earthscope.CommunityStandardTable, res))
-	case earthscope.FileTypeGNSS00:
+		add(load(ctx, w, src, schema.TWTTTable, res))
+		add(load(ctx, w, src, schema.INSPVATable, res))
+		add(load(ctx, w, src, schema.CommunityStandardTable, res))
+	case string(fileid.FileTypeGNSS00):
 		res := parse(gnss00.Parse)
-		add(load(ctx, w, src, earthscope.GNSSAntennaPositionsTable, res))
-		add(load(ctx, w, src, earthscope.GNSSSatellitesInViewTable, res))
-		add(load(ctx, w, src, earthscope.GNSSDOPTable, res))
-		add(load(ctx, w, src, earthscope.GNSSCourseSpeedTable, res))
-	case earthscope.FileTypeTCVR00:
+		add(load(ctx, w, src, schema.GNSSAntennaPositionsTable, res))
+		add(load(ctx, w, src, schema.GNSSSatellitesInViewTable, res))
+		add(load(ctx, w, src, schema.GNSSDOPTable, res))
+		add(load(ctx, w, src, schema.GNSSCourseSpeedTable, res))
+	case string(fileid.FileTypeTCVR00):
 		res := parse(tcvr00.Parse)
-		add(load(ctx, w, src, earthscope.TransceiverInterrogationsTable, res))
-		add(load(ctx, w, src, earthscope.TransceiverRangesTable, res))
-		add(load(ctx, w, src, earthscope.TransceiverSettingsTable, res))
-	case earthscope.FileTypeAHRS00:
-		add(load(ctx, w, src, earthscope.AttitudeAHRSTable, parse(ahrs00.Parse)))
-	case earthscope.FileTypeQCPIN:
+		add(load(ctx, w, src, schema.TransceiverInterrogationsTable, res))
+		add(load(ctx, w, src, schema.TransceiverRangesTable, res))
+		add(load(ctx, w, src, schema.TransceiverSettingsTable, res))
+	case string(fileid.FileTypeAHRS00):
+		add(load(ctx, w, src, schema.AttitudeAHRSTable, parse(ahrs00.Parse)))
+	case string(fileid.FileTypeQCPIN):
 		res := parse(qcpin.Parse)
-		add(load(ctx, w, src, earthscope.TWTTTable, res))
-		add(load(ctx, w, src, earthscope.AttitudeAHRSTable, res))
-		add(load(ctx, w, src, earthscope.GNSSAntennaPositionsTable, res))
-		add(load(ctx, w, src, earthscope.GNSSObsTable, res))
-	case earthscope.FileTypeCTD:
-		add(load(ctx, w, src, earthscope.SoundSpeedTable, parse(ctd.ParseCTD)))
-	case earthscope.FileTypeSEABIRD:
-		add(load(ctx, w, src, earthscope.SoundSpeedTable, parse(ctd.ParseSeabird)))
+		add(load(ctx, w, src, schema.TWTTTable, res))
+		add(load(ctx, w, src, schema.AttitudeAHRSTable, res))
+		add(load(ctx, w, src, schema.GNSSAntennaPositionsTable, res))
+		add(load(ctx, w, src, schema.GNSSObsTable, res))
+	case string(fileid.FileTypeCTD):
+		add(load(ctx, w, src, schema.SoundSpeedTable, parse(ctd.ParseCTD)))
+	case string(fileid.FileTypeSEABIRD):
+		add(load(ctx, w, src, schema.SoundSpeedTable, parse(ctd.ParseSeabird)))
 	default:
 		add(fmt.Errorf("no parse functions for file type %s", ft))
 	}
@@ -234,32 +234,30 @@ func ingestFile(ctx context.Context, w *iceberg.Iceberg, ft string, src storage.
 //   - res holds every log source of the file, each row carrying its log
 //     source;
 //   - t.Build turns the rows into Arrow, stamping stream_edid as
-//     edid.Stream(scope, row's log source);
+//     fileid.NewStream(scope, row's log source).String();
 //   - w.Write validates the rows against t, then replaces their streams'
 //     rows over their time span in one commit. No rows writes nothing.
-func load[R parsed.Row](ctx context.Context, w *iceberg.Iceberg, src storage.SourceFile,
-	t schema.Table[R], res parsed.ParseResults) error {
+func load[R fileparse.Row](ctx context.Context, w *iceberg.Iceberg, src storage.SourceFile,
+	t schema.Table[R], res fileparse.ParseResults) error {
 	def := t.Def()
-	tbl, err := t.Build(parsed.Rows[R](res, edid.AllLogSources), scope)
+	tbl, err := t.Build(fileparse.Rows[R](res, fileid.AllLogSources), scope)
 	if err != nil {
 		return fmt.Errorf("%s: build: %w", def.Name, err)
 	}
 	defer tbl.Release()
 	ref := earthscope.GNSSA_L0.Ref(def)
-	outs, err := w.Write(ctx, storage.Batch{Ref: ref, Table: tbl, Source: &src})
-	if err != nil {
+	if err := iceberg.NewAdapter(w, earthscope.SFG.Only(ref)).Write(
+		ctx, storage.Batch{Ref: ref, Table: tbl, Source: &src}); err != nil {
 		return fmt.Errorf("%s: write: %w", def.Name, err)
 	}
-	for _, o := range outs {
-		log.Printf("    %-40s %12d rows  <- %s", o.Path, o.Rows, filepath.Base(src.Path))
-	}
+	log.Printf("    %-40s %12d rows  <- %s", ref, tbl.NumRows(), filepath.Base(src.Path))
 	return nil
 }
 
 // writeRINEX writes the daily RINEX files of every gnss_observations stream
 // in scope to outRoot/<target>/<fileType>_<logSource>.
 func writeRINEX(ctx context.Context, t target) error {
-	rdr, err := iceberg.New(ctx, t.cfg, earthscope.SFG.Only(earthscope.L0GNSSObs), iceberg.DatabasePrefix(t.prefix))
+	rdr, err := iceberg.New(ctx, prefixed(t.cfg, t.prefix), earthscope.SFG.Only(earthscope.L0GNSSObs))
 	if err != nil {
 		return err
 	}
@@ -274,18 +272,15 @@ func writeRINEX(ctx context.Context, t target) error {
 	settings := gnssrinex.NewSettings()
 	settings.MarkerName = scope.Station
 	for _, ls := range streams {
-		out := filepath.Join(outRoot, t.name, ls.FileType+"_"+ls.Name)
+		out := filepath.Join(outRoot, t.name, string(ls.FileType)+"_"+string(ls.LogType))
 		if err := os.MkdirAll(out, 0o755); err != nil {
 			return err
 		}
-		log.Printf("  rinex %s -> %s", edid.Stream(scope, ls), out)
-		w := rinex.NewWriter(out, settings, 0)
+		log.Printf("  rinex %s -> %s", fileid.NewStream(scope, ls).String(), out)
+		w := rinex.NewWriter(out, settings, 0, "")
 		sel := storage.Selection{Scope: scope, Tables: []schema.TableRef{earthscope.L0GNSSObs},
-			LogSources: []edid.LogSource{ls}}
-		res, err := convert.Run(ctx, rdr, w, sel)
-		if conflict := w.Conflict(); errors.Is(conflict, rinex.ErrMultipleStreams) {
-			return conflict
-		}
+			LogSources: []fileid.LogSource{ls}}
+		res, err := convert.Run(ctx, iceberg.NewAdapter(rdr, earthscope.SFG.Only(earthscope.L0GNSSObs)), w, sel)
 		report(res)
 		if code := convert.ExitCode(res, err); code != convert.ExitOK {
 			return fmt.Errorf("%s: exit code %d: %v", ls, code, err)
@@ -296,11 +291,11 @@ func writeRINEX(ctx context.Context, t target) error {
 
 // uniqueStreams reads the stream_edid column of gnss_observations in scope
 // and returns its distinct log sources, sorted.
-func uniqueStreams(ctx context.Context, rdr *iceberg.Iceberg) ([]edid.LogSource, error) {
+func uniqueStreams(ctx context.Context, rdr *iceberg.Iceberg) ([]fileid.LogSource, error) {
 	seen := map[string]bool{}
 	sel := storage.Selection{Scope: scope, Tables: []schema.TableRef{earthscope.L0GNSSObs},
 		Columns: []string{schema.StreamEDID}}
-	err := rdr.Read(ctx, sel, func(b storage.Batch) error {
+	err := iceberg.NewAdapter(rdr, earthscope.SFG.Only(earthscope.L0GNSSObs)).Read(ctx, sel, func(b storage.Batch) error {
 		if b.Err != nil {
 			return b.Err
 		}
@@ -320,15 +315,18 @@ func uniqueStreams(ctx context.Context, rdr *iceberg.Iceberg) ([]edid.LogSource,
 	if err != nil {
 		return nil, err
 	}
-	var streams []edid.LogSource
+	var streams []fileid.LogSource
 	for id := range seen {
-		f, ok := edid.Split(id)
+		f, ok := fileid.Split(id)
 		if !ok {
 			return nil, fmt.Errorf("stream_edid %q: want net.sta.camp.type.log", id)
 		}
-		streams = append(streams, edid.LogSource{FileType: f[3], Name: f[4]})
+		streams = append(streams, fileid.LogSource{
+			FileType: fileid.InputFileType(f[3]),
+			LogType:  fileid.LogType(f[4]),
+		})
 	}
-	slices.SortFunc(streams, func(a, b edid.LogSource) int { return strings.Compare(a.String(), b.String()) })
+	slices.SortFunc(streams, func(a, b fileid.LogSource) int { return strings.Compare(a.String(), b.String()) })
 	return streams, nil
 }
 
@@ -342,4 +340,16 @@ func report(res *convert.Result) {
 	for _, e := range res.Errors {
 		log.Printf("    FAILED %s %s: %s", e.Stage, e.Subject, e.Message)
 	}
+}
+
+// prefixed is cfg with every SFG database in the namespace prefix + its name.
+func prefixed(cfg iceberg.Config, prefix string) iceberg.Config {
+	if prefix == "" {
+		return cfg
+	}
+	cfg.Databases = map[string]iceberg.Database{}
+	for _, db := range earthscope.SFG.Databases {
+		cfg.Databases[db.Name] = iceberg.Database{Namespace: prefix + db.Name}
+	}
+	return cfg
 }

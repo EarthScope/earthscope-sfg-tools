@@ -232,9 +232,7 @@ def qcpin_to_gnss_antenna_positions(source: str | Path, scope: Scope) -> pa.Tabl
 
 
 def dfop00_to_attitude_ahrs(source: str | Path, scope: Scope) -> pa.Table:
-    return ATTITUDE_AHRS.to_arrow(
-        ahrs_rows(read_dfop00_events(source)), scope, "AHRS"
-    )
+    return ATTITUDE_AHRS.to_arrow(ahrs_rows(read_dfop00_events(source)), scope, "AHRS")
 
 
 def qcpin_to_attitude_ahrs(source: str | Path, scope: Scope) -> pa.Table:

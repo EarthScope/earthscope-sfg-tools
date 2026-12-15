@@ -1,25 +1,27 @@
-// Package iceberg is the Reader and Writer of an Iceberg catalog: one
-// *Iceberg is both, over the tables of one catalog definition.
+// Package iceberg reads and writes the tables of an Iceberg catalog: one
+// *Iceberg is a connection to the tables of one catalog definition.
 //
-// Reading yields each selected table's rows as one Batch per stream per hour
-// of time. Writing replaces, for each Batch, its streams' rows over the
-// Batch's time span (catalog.Table.Replace), so writing the same rows again
-// leaves one copy of them.
+// Where the catalog lives is a Config (Local, Glue, REST or SQL), so the
+// same definitions build and serve a local SQLite warehouse, AWS Glue, or a
+// REST catalog; iceberg-go does the catalog, Parquet and S3 work. On top of
+// it, this package makes the catalog hold a schema.CatalogDef (New with
+// Create: create missing databases and tables, evolve older ones), writes
+// rows by Append or idempotently by Replace (replace the rows' streams over
+// their time span), reads them by storage.Selection (Scan), and guards a
+// warehouse against tables of another catalog.
 //
-// The catalog itself (package internal/catalog) is internal: the rest of the
-// module reaches Iceberg only through Config and *Iceberg.
+// Tables are named by their mapped database namespace and table name.
 //
-// Layering: storage/iceberg imports storage and its internal catalog, not
-// convert or cmd.
+// Layering: storage/iceberg imports schema and edid, not convert or cmd.
 package iceberg
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
+	"io"
+	"iter"
 	"maps"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,182 +30,155 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/iceberg-go"
+	icecat "github.com/apache/iceberg-go/catalog"
+	"github.com/apache/iceberg-go/table"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg/internal/catalog"
 )
-
-// KindIceberg is the Kind of the Outputs the Writer reports.
-const KindIceberg = "iceberg"
-
-// Option changes how an Iceberg connects or writes.
-type Option func(*options)
 
 type options struct {
-	create    bool
-	region    string
-	catalogID string
-	prefix    string
-	prefixSet bool
-	props     map[string]string
+	create bool
+	props  map[string]string
 }
 
-// Create makes New build the catalog (catalog.Build): missing databases and
-// tables are created and older tables evolved to their definitions. Without
-// it New only loads what exists (catalog.Load) and creates nothing.
-func Create() Option { return func(o *options) { o.create = true } }
+// tableKey names a table of the definition: its database (without
+// DatabasePrefix) and name.
+type tableKey struct{ database, name string }
 
-// Region sets the AWS region of a Glue catalog. It is an error for any other
-// catalog.
-func Region(r string) Option { return func(o *options) { o.region = r } }
+func keyOf(ref schema.TableRef) tableKey { return tableKey{ref.Database, ref.Def.Name} }
 
-// CatalogID sets the AWS account that owns a Glue catalog. It is an error for
-// any other catalog.
-func CatalogID(id string) Option { return func(o *options) { o.catalogID = id } }
-
-// DatabasePrefix sets the prefix of the catalog's database names (Config's
-// DatabasePrefix), e.g. "dev_" for dev_gnssa_l0.
-func DatabasePrefix(p string) Option {
-	return func(o *options) { o.prefix, o.prefixSet = p, true }
-}
-
-// Properties adds props to the summary of every snapshot the Writer commits,
-// e.g. where a copy came from.
-func Properties(props map[string]string) Option {
-	return func(o *options) {
-		if o.props == nil {
-			o.props = map[string]string{}
+// checkDef rejects a definition declaring a database, or a table of one
+// database, twice (the second would shadow the first).
+func checkDef(def schema.CatalogDef) error {
+	dbs := map[string]bool{}
+	for _, db := range def.Databases {
+		if dbs[db.Name] {
+			return fmt.Errorf("catalog %s declares database %s twice", def.Name, db.Name)
 		}
-		for k, v := range props {
-			o.props[k] = v
-		}
-	}
-}
-
-// Iceberg is a connection to a catalog, both a storage.Reader and a
-// storage.Writer of the tables of the definition it was opened with. It is
-// not safe for concurrent use.
-type Iceberg struct {
-	cfg   catalog.Config
-	def   schema.CatalogDef
-	cat   *catalog.Catalog
-	props map[string]string
-
-	closeOnce sync.Once
-	closeErr  error
-}
-
-var (
-	_ storage.Reader = (*Iceberg)(nil)
-	_ storage.Writer = (*Iceberg)(nil)
-)
-
-// New connects to the catalog cfg names. It loads the tables of def the
-// catalog holds, creating nothing, or with Create builds them (see Create).
-// The connection is opened here, so errors in cfg or the connection are
-// New's. Close it.
-//
-// With Create and a cfg.Warehouse, every table of def the catalog holds
-// must lie under that warehouse (checkLocations); one that does not is an
-// error naming it, checked before Build creates or evolves anything. It
-// stops a development warehouse given without its DatabasePrefix from
-// evolving and writing production's tables of the same names.
-func New(ctx context.Context, cfg Config, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
-	var o options
-	for _, opt := range opts {
-		opt(&o)
-	}
-	ic := cfg.internal()
-	if o.region != "" {
-		ic.Region = o.region
-	}
-	if o.catalogID != "" {
-		ic.CatalogID = o.catalogID
-	}
-	if o.prefixSet {
-		ic.DatabasePrefix = o.prefix
-	}
-	if err := ic.Validate(); err != nil {
-		return nil, err
-	}
-	guard := o.create && ic.Warehouse != ""
-	if guard {
-		// Check the tables that exist before Build evolves any of them.
-		if err := checkExisting(ctx, ic, def); err != nil {
-			return nil, err
-		}
-	}
-	var (
-		cat *catalog.Catalog
-		err error
-	)
-	if o.create {
-		cat, err = catalog.Build(ctx, ic, def)
-	} else {
-		cat, err = catalog.Load(ctx, ic, def)
-	}
-	if err != nil {
-		return nil, err
-	}
-	if guard {
-		if err := checkLocations(cat, ic); err != nil {
-			cat.Close()
-			return nil, err
-		}
-	}
-	return &Iceberg{cfg: ic, def: def, cat: cat, props: o.props}, nil
-}
-
-// checkExisting loads (creating and evolving nothing) the tables of def that
-// cfg's catalog already holds and checks their locations (checkLocations).
-// A Local warehouse with no catalog yet holds no tables.
-func checkExisting(ctx context.Context, cfg catalog.Config, def schema.CatalogDef) error {
-	cat, err := catalog.Load(ctx, cfg, def)
-	if err != nil {
-		if cfg.Kind == catalog.Local {
-			if _, serr := os.Stat(filepath.Join(cfg.Warehouse, "catalog.db")); errors.Is(serr, fs.ErrNotExist) {
-				return nil
+		dbs[db.Name] = true
+		tables := map[string]bool{}
+		for _, t := range db.Tables {
+			if tables[t.Name] {
+				return fmt.Errorf("database %s declares table %s twice", db.Name, t.Name)
 			}
+			tables[t.Name] = true
 		}
-		return err
 	}
-	defer cat.Close()
-	return checkLocations(cat, cfg)
+	return nil
 }
 
-// checkLocations is an error unless every table cat holds lies under
-// cfg.Warehouse ("" checks nothing). Building with a warehouse writes there,
-// so a table found elsewhere belongs to another catalog sharing the same
-// database names: e.g. a development warehouse given without its
-// DatabasePrefix finds production's gnssa_l0. Trailing slashes are ignored,
-// and a Local warehouse matches both its absolute path and its file:// URI.
-func checkLocations(cat *catalog.Catalog, cfg catalog.Config) error {
-	if cfg.Warehouse == "" {
-		return nil
-	}
-	whs, err := normLocation(cfg.Warehouse)
-	if err != nil {
-		return err
-	}
-	for _, ref := range cat.Def().Refs() {
-		tbl, err := cat.TableOf(ref)
-		if errors.Is(err, catalog.ErrNotInCatalog) {
+// load opens the tables of the definition the catalog holds; it creates
+// nothing, not even a namespace.
+func (i *Iceberg) load(ctx context.Context) error {
+	for _, ref := range i.def.Refs() {
+		ns := i.cfg.Namespace(ref.Database)
+		tbl, err := i.cat.LoadTable(ctx, table.Identifier{ns, ref.Def.Name})
+		if errors.Is(err, icecat.ErrNoSuchTable) || errors.Is(err, icecat.ErrNoSuchNamespace) {
 			continue
 		}
 		if err != nil {
+			return fmt.Errorf("loading %s.%s: %w", ns, ref.Def.Name, err)
+		}
+		i.tables[keyOf(ref)] = &LiveTable{def: ref.Def, tbl: tbl, updating: &i.updating}
+	}
+	return nil
+}
+
+// build makes the catalog hold everything the definition declares: it
+// creates each missing namespace, with its database's Doc as its
+// description ("comment"; Glue's Description), and each missing table, and
+// evolves every table to its definition. A database's configured location
+// overrides the warehouse for new tables.
+func (i *Iceberg) build(ctx context.Context) error {
+	for _, db := range i.def.Databases {
+		ns := i.cfg.Namespace(db.Name)
+		props := iceberg.Properties{}
+		if db.Doc != "" {
+			props["comment"] = db.Doc
+		}
+		location := i.cfg.Databases[db.Name].Location
+		if location != "" {
+			props["location"] = location
+		} else if i.cfg.Kind == Glue && i.cfg.Warehouse != "" {
+			// Anchor the database under the root, where it is found.
+			root, err := i.cfg.namespaceRoot(ns)
+			if err != nil {
+				return err
+			}
+			props["location"] = root
+		}
+		if err := i.cat.CreateNamespace(ctx, table.Identifier{ns}, props); err != nil && !errors.Is(err, icecat.ErrNamespaceAlreadyExists) {
+			return fmt.Errorf("creating database %s: %w", ns, err)
+		}
+		for _, tdef := range db.Tables {
+			key := tableKey{db.Name, tdef.Name}
+			id := table.Identifier{ns, tdef.Name}
+			var (
+				tbl *table.Table
+				err error
+			)
+			if lt, ok := i.tables[key]; ok {
+				tbl = lt.tbl
+			} else {
+				tableLocation := ""
+				if location != "" {
+					tableLocation = strings.TrimRight(location, "/") + "/" + tdef.Name
+				}
+				tbl, err = create(ctx, i.cat, id, tdef, tableLocation)
+				if errors.Is(err, icecat.ErrTableAlreadyExists) {
+					// Another writer created it since; use theirs.
+					tbl, err = i.cat.LoadTable(ctx, id)
+				}
+			}
+			if err == nil {
+				tbl, err = evolve(ctx, tbl, tdef)
+			}
+			if err != nil {
+				return fmt.Errorf("%s.%s: %w", ns, tdef.Name, err)
+			}
+			i.tables[key] = &LiveTable{def: tdef, tbl: tbl, updating: &i.updating}
+		}
+	}
+	return nil
+}
+
+// checkLocations is an error unless every open table lies under the
+// Config's Warehouse. Building with a warehouse writes there, so a table
+// found elsewhere belongs to another catalog sharing the same database
+// names: e.g. a development warehouse given without its database names finds
+// production's gnssa_l0. Trailing slashes are ignored, and a Local warehouse
+// matches both its absolute path and its file:// URI.
+func (i *Iceberg) checkLocations() error {
+	for _, ref := range i.def.Refs() {
+		lt, ok := i.tables[keyOf(ref)]
+		if !ok {
+			continue
+		}
+		loc := lt.tbl.Location()
+		base := i.cfg.Warehouse
+		if db := i.cfg.Databases[ref.Database]; db.Location != "" {
+			base = db.Location
+		} else if i.cfg.Kind == REST && !strings.Contains(base, "://") && !filepath.IsAbs(base) {
+			// A REST warehouse may be a server-side identifier, not a path.
+			continue
+		}
+		if base == "" {
+			continue
+		}
+		whs, err := normLocation(base)
+		if err != nil {
 			return err
 		}
-		loc := tbl.Iceberg().Location()
 		ats, err := normLocation(loc)
 		if err != nil {
 			return err
 		}
 		if !under(ats, whs) {
 			return fmt.Errorf("table %s is at %s, outside the warehouse %s: it belongs to another catalog with the same database names; "+
-				"give the --database-prefix of this warehouse's databases (e.g. dev_), or the warehouse the table lives in",
-				cfg.Namespace(ref.Database)+"."+ref.Def.Name, loc, cfg.Warehouse)
+				"name this warehouse's databases under databases: in the SFG configuration (e.g. dev_gnssa_l0), or give the warehouse the table lives in",
+				i.cfg.Namespace(ref.Database)+"."+ref.Def.Name, loc, base)
 		}
 	}
 	return nil
@@ -243,224 +218,22 @@ func normLocation(loc string) ([]string, error) {
 	return out, nil
 }
 
-// NewLocal connects to the local catalog in warehouse directory dir.
-func NewLocal(ctx context.Context, dir string, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
-	return New(ctx, LocalConfig(dir), def, opts...)
-}
-
-// NewGlue connects to the AWS Glue catalog placing tables under the S3
-// prefix warehouse.
-func NewGlue(ctx context.Context, warehouse string, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
-	return New(ctx, GlueConfig(warehouse), def, opts...)
-}
-
-// Close closes the catalog's connections. It may be called more than once.
-func (i *Iceberg) Close() error {
-	i.closeOnce.Do(func() { i.closeErr = i.cat.Close() })
-	return i.closeErr
-}
-
-// Namespace is the Iceberg namespace of the database the definition names
-// database: the connection's DatabasePrefix + database.
-func (i *Iceberg) Namespace(database string) string { return i.cfg.Namespace(database) }
-
-// SnapshotProperties are the summary properties of ref's current snapshot,
-// as of the connection's last read or commit of the table (e.g. the
-// storage.PropSourceSHA256 a Write recorded). It is an error if the catalog
-// does not hold the table or the table has no snapshot.
-func (i *Iceberg) SnapshotProperties(ctx context.Context, ref schema.TableRef) (map[string]string, error) {
-	tbl, err := i.cat.TableOf(ref)
-	if err != nil {
-		return nil, err
-	}
-	snap := tbl.Iceberg().CurrentSnapshot()
-	if snap == nil || snap.Summary == nil {
-		return nil, fmt.Errorf("%s: no current snapshot", ref)
-	}
-	return maps.Clone(snap.Summary.Properties), nil
-}
-
-// StreamRows is the number of rows of each stream_edid in ref's table,
-// scanning the whole table at the connection's current snapshot of it.
-func (i *Iceberg) StreamRows(ctx context.Context, ref schema.TableRef) (map[string]int64, error) {
-	tbl, err := i.cat.TableOf(ref)
-	if err != nil {
-		return nil, err
-	}
-	sc, batches, err := tbl.Scan(ctx, nil, []string{schema.StreamEDID})
-	if err != nil {
-		return nil, err
-	}
-	if sc.NumFields() != 1 {
-		return nil, fmt.Errorf("%s: want one %s column", ref, schema.StreamEDID)
-	}
-	out := map[string]int64{}
-	for rec, err := range batches {
-		if err != nil {
-			return nil, err
-		}
-		edids, ok := rec.Column(0).(*array.String)
-		if !ok {
-			rec.Release()
-			return nil, fmt.Errorf("%s: %s is %s, want a string", ref, schema.StreamEDID, rec.Column(0).DataType())
-		}
-		for r := range edids.Len() {
-			if edids.IsValid(r) {
-				out[edids.Value(r)]++
-			}
-		}
-		rec.Release()
-	}
-	return out, nil
-}
-
-func (i *Iceberg) has(ref schema.TableRef) bool {
-	return slices.ContainsFunc(i.def.Refs(), func(r schema.TableRef) bool {
-		return r.Database == ref.Database && r.Def.Name == ref.Def.Name
-	})
-}
-
-// Tables are the tables of the definition, in declaration order.
-func (i *Iceberg) Tables() []schema.TableRef { return i.def.Refs() }
-
-// Accepts reports whether the definition holds ref.
-func (i *Iceberg) Accepts(ref schema.TableRef) bool { return i.has(ref) }
-
-// Write replaces b's streams over b's time span in b's table, as one
-// snapshot recording b.Source (path and SHA-256) when set. A Batch with no
-// rows writes nothing.
-func (i *Iceberg) Write(ctx context.Context, b storage.Batch) ([]storage.Output, error) {
-	if b.Table == nil {
-		return nil, fmt.Errorf("%s: batch has no table", b.Ref)
-	}
-	if !i.has(b.Ref) {
-		return nil, fmt.Errorf("%s: not in the catalog definition", b.Ref)
-	}
-	if b.Table.NumRows() == 0 {
-		return nil, nil
-	}
-	tbl, err := i.cat.TableOf(b.Ref)
-	if err != nil {
-		return nil, err
-	}
-	var opts []catalog.AppendOption
-	if len(i.props) > 0 {
-		opts = append(opts, catalog.WithProperties(i.props))
-	}
-	if b.Source != nil {
-		opts = append(opts, catalog.WithSources(*b.Source))
-	}
-	n, err := tbl.Replace(ctx, b.Table, opts...)
-	if err != nil {
-		return nil, err
-	}
-	return []storage.Output{{
-		Ref: b.Ref, Kind: KindIceberg, Rows: n,
-		Path: i.cfg.Namespace(b.Ref.Database) + "." + b.Ref.Def.Name,
-	}}, nil
-}
-
-// copyChunk is the time span of one Batch: [t, t+copyChunk) of one stream.
-const copyChunk = time.Hour
-
-// Read yields the rows sel selects from each table of sel.Tables that the
-// definition holds (all of them when sel.Tables is empty), in time order: one
-// Batch per stream per hour of time, so the Batches of one stream never
-// overlap in time and a Writer replacing by span can take them in any order.
-// A table with no selected rows yields nothing. A table that cannot be read,
-// or a stream-hour that fails to scan, yields a Batch with Err (Ref set) and
-// the read goes on with the rest. yield takes ownership of each Batch's
-// Table (see storage.Batch).
-func (i *Iceberg) Read(ctx context.Context, sel storage.Selection, yield func(storage.Batch) error) error {
-	for _, ref := range i.selected(sel) {
-		if err := i.readTable(ctx, ref, sel, yield); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// selected is sel.Tables within the definition, or all of it.
-func (i *Iceberg) selected(sel storage.Selection) []schema.TableRef {
-	if len(sel.Tables) == 0 {
-		return i.Tables()
-	}
-	var out []schema.TableRef
-	for _, ref := range sel.Tables {
-		if i.has(ref) {
-			out = append(out, ref)
-		}
-	}
-	return out
-}
-
-func (i *Iceberg) readTable(ctx context.Context, ref schema.TableRef, sel storage.Selection, yield func(storage.Batch) error) error {
-	fail := func(err error) error { return yield(storage.Batch{Ref: ref, Err: err}) }
-	tbl, err := i.cat.TableOf(ref)
-	if err != nil {
-		return fail(err)
-	}
-	def := tbl.Def()
-	// The streams and their time spans, from two columns.
-	spanSel := sel
-	spanSel.Columns = []string{schema.StreamEDID, def.TimeColumn}
-	spans, err := streamSpans(ctx, tbl, spanSel, def)
-	if err != nil {
-		return fail(err)
-	}
-	for _, st := range spans {
-		parts, ok := edid.Split(st.edid)
-		if !ok {
-			if err := fail(fmt.Errorf("stream_edid %q: want network.station.campaign.type.source", st.edid)); err != nil {
-				return err
-			}
-			continue
-		}
-		one := sel
-		one.Scope = edid.Scope{Network: parts[0], Station: parts[1], Campaign: parts[2]}
-		one.LogSources = []edid.LogSource{{FileType: parts[3], Name: parts[4]}}
-		for t := st.start.Truncate(copyChunk); !t.After(st.end); t = t.Add(copyChunk) {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			lo, hi := t.UnixMicro(), t.Add(copyChunk).UnixMicro()-1
-			if w := sel.Window; w != nil {
-				lo, hi = max(lo, int64(w.Min)), min(hi, int64(w.Max))
-			}
-			one.Window = &storage.Window{Min: arrow.Timestamp(lo), Max: arrow.Timestamp(hi)}
-			rows, err := scanTable(ctx, tbl, one, def)
-			if err != nil {
-				if err := fail(fmt.Errorf("%s from %s: %w", st.edid, time.UnixMicro(lo).UTC().Format(time.RFC3339), err)); err != nil {
-					return err
-				}
-				continue
-			}
-			if rows.NumRows() == 0 {
-				rows.Release()
-				continue
-			}
-			if err := yield(storage.Batch{Ref: ref, Table: rows}); err != nil {
-				return err // yield owns rows, whatever it returns
-			}
-		}
-	}
-	return nil
-}
-
 // span is one stream's first and last time.
 type span struct {
 	edid       string
 	start, end time.Time
 }
 
-// streamSpans is the streams sel selects from tbl with their time spans,
-// ordered by stream_edid; sel.Columns are stream_edid and the time column.
-func streamSpans(ctx context.Context, tbl *catalog.Table, sel storage.Selection, def schema.TableDef) ([]span, error) {
-	filter, err := sel.Filter(def)
+// streamSpans is the streams q selects from tbl with their time spans,
+// ordered by stream_edid. It reads only stream_edid and the time column,
+// whatever q.Columns says.
+func streamSpans(ctx context.Context, tbl *LiveTable, q storage.Selection) ([]span, error) {
+	def := tbl.def
+	filter, err := q.Filter(def)
 	if err != nil {
 		return nil, err
 	}
-	sc, batches, err := tbl.Scan(ctx, filter, sel.Columns)
+	sc, batches, err := tbl.scan(ctx, filter, []string{schema.StreamEDID, def.TimeColumn})
 	if err != nil {
 		return nil, err
 	}
@@ -522,27 +295,313 @@ func streamSpans(ctx context.Context, tbl *catalog.Table, sel storage.Selection,
 	return out, nil
 }
 
-// scanTable reads the rows sel selects from tbl into one table.
-func scanTable(ctx context.Context, tbl *catalog.Table, sel storage.Selection, def schema.TableDef) (arrow.Table, error) {
-	filter, err := sel.Filter(def)
-	if err != nil {
-		return nil, err
-	}
-	sc, batches, err := tbl.Scan(ctx, filter, sel.Columns)
-	if err != nil {
-		return nil, err
-	}
-	var recs []arrow.RecordBatch
-	defer func() {
-		for _, r := range recs {
-			r.Release()
+// KindIceberg is the Kind of the Outputs the Writer reports.
+const KindIceberg = "iceberg"
+
+// Option changes how New connects or how the Writer writes. Where the
+// catalog is (region, account, database prefix) is the Config's.
+type Option func(*options)
+
+// Create makes New build the catalog: missing databases and tables are
+// created and older tables evolved to their definitions (see evolve). It
+// never drops or rewrites data, so building again changes nothing. Without
+// it New only opens the tables the catalog holds and creates nothing.
+func Create() Option { return func(o *options) { o.create = true } }
+
+// Properties adds props to the summary of every snapshot the Writer commits,
+// e.g. where a copy came from.
+func Properties(props map[string]string) Option {
+	return func(o *options) {
+		if o.props == nil {
+			o.props = map[string]string{}
 		}
-	}()
-	for rec, err := range batches {
+		maps.Copy(o.props, props)
+	}
+}
+
+// ErrNotInCatalog is the error for a table the definition declares but the
+// catalog does not hold (opened without Create).
+var ErrNotInCatalog = errors.New("not in the catalog")
+
+// Iceberg is a connection to a catalog, both a storage.Reader and a
+// storage.Writer of the tables of the definition it was opened with. It is
+// not safe for concurrent use.
+type Iceberg struct {
+	cfg    Config
+	def    schema.CatalogDef
+	cat    icecat.Catalog
+	tables map[tableKey]*LiveTable // the tables of def the catalog holds
+	props  map[string]string
+
+	// updating is held while a table's new snapshot is recorded in the
+	// catalog: tables write their data files at the same time, but a local
+	// catalog (SQLite) takes one update at a time.
+	updating sync.Mutex
+
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// New connects to the catalog cfg names and opens the tables of def it
+// holds, at their latest snapshots. Without Create it creates nothing (a
+// Local warehouse with no catalog.db is an error); with Create it builds
+// them (see Create). The connection is opened here, so errors in cfg or
+// the connection are New's. Close it.
+//
+// With Create and a cfg.Warehouse, every table of def the catalog already
+// holds must lie under that warehouse; one that does not is an error naming
+// it, before anything is created or evolved. It stops a development
+// warehouse given without its database names from evolving and writing
+// production's tables of the same names.
+func New(ctx context.Context, cfg Config, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	if err := checkDef(def); err != nil {
+		return nil, err
+	}
+	if len(cfg.Databases) > 0 {
+		for _, db := range def.Databases {
+			if _, ok := cfg.Databases[db.Name]; !ok {
+				return nil, fmt.Errorf("catalog %s has no database mapped to schema %s", cfg.Name, db.Name)
+			}
+		}
+	}
+	if !o.create {
+		if err := cfg.exists(); err != nil {
+			return nil, err
+		}
+	}
+	cat, err := cfg.open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	i := &Iceberg{cfg: cfg, def: def, cat: cat, tables: map[tableKey]*LiveTable{}, props: o.props}
+	if cfg.byWarehouse() {
+		names := make([]string, len(def.Databases))
+		for k, db := range def.Databases {
+			names[k] = db.Name
+		}
+		dbs, err := resolveByWarehouse(ctx, cat, cfg.Warehouse, names)
+		if err != nil {
+			i.Close()
+			return nil, fmt.Errorf("catalog %s: %w", cfg, err)
+		}
+		i.cfg.Databases = dbs
+	}
+	if err := i.load(ctx); err != nil {
+		i.Close()
+		return nil, err
+	}
+	if o.create {
+		guard := cfg.Warehouse != "" || len(cfg.Databases) > 0
+		if guard {
+			// Check the tables that exist before build evolves any of them.
+			if err := i.checkLocations(); err != nil {
+				i.Close()
+				return nil, err
+			}
+		}
+		if err := i.build(ctx); err != nil {
+			i.Close()
+			return nil, err
+		}
+		if guard {
+			if err := i.checkLocations(); err != nil {
+				i.Close()
+				return nil, err
+			}
+		}
+	}
+	return i, nil
+}
+
+// NewLocal connects to the local catalog in warehouse directory dir.
+func NewLocal(ctx context.Context, dir string, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
+	return New(ctx, LocalConfig(dir), def, opts...)
+}
+
+// NewGlue connects to the AWS Glue catalog placing tables under the S3
+// prefix warehouse.
+func NewGlue(ctx context.Context, warehouse string, def schema.CatalogDef, opts ...Option) (*Iceberg, error) {
+	return New(ctx, GlueConfig(warehouse), def, opts...)
+}
+
+// Close closes the catalog's connections. It may be called more than once.
+func (i *Iceberg) Close() error {
+	i.closeOnce.Do(func() {
+		if c, ok := i.cat.(io.Closer); ok {
+			i.closeErr = c.Close()
+		}
+	})
+	return i.closeErr
+}
+
+func (i *Iceberg) Namespace(database string) string { return i.cfg.Namespace(database) }
+
+func (i *Iceberg) SnapshotProperties(_ context.Context, ref schema.TableRef) (map[string]string, error) {
+	live, err := i.lookup(ref.Database, ref.Def.Name)
+	if err != nil {
+		return nil, err
+	}
+	_, summary, ok := live.Snapshot()
+	if !ok {
+		return nil, fmt.Errorf("%s: no current snapshot", ref)
+	}
+	return summary, nil
+}
+
+func (i *Iceberg) StreamRows(ctx context.Context, ref schema.TableRef) (map[string]int64, error) {
+	live, err := i.lookup(ref.Database, ref.Def.Name)
+	if err != nil {
+		return nil, err
+	}
+	sc, batches, err := live.scan(ctx, nil, []string{schema.StreamEDID})
+	if err != nil {
+		return nil, err
+	}
+	if sc.NumFields() != 1 {
+		return nil, fmt.Errorf("%s: want one %s column", ref, schema.StreamEDID)
+	}
+	out := map[string]int64{}
+	for record, err := range batches {
 		if err != nil {
 			return nil, err
 		}
-		recs = append(recs, rec)
+		edids, ok := record.Column(0).(*array.String)
+		if !ok {
+			record.Release()
+			return nil, fmt.Errorf("%s: %s is %s, want a string",
+				ref, schema.StreamEDID, record.Column(0).DataType())
+		}
+		for row := range edids.Len() {
+			if edids.IsValid(row) {
+				out[edids.Value(row)]++
+			}
+		}
+		record.Release()
 	}
-	return array.NewTableFromRecords(sc, recs), nil
+	return out, nil
+}
+
+// // Write replaces b's streams over b's time span in b's table, as one
+// // snapshot recording b.Source (path and SHA-256) when set. A Batch with no
+// // rows writes nothing.
+// func (i *Iceberg) Write(ctx context.Context, b storage.Batch) ([]storage.Output, error) {
+// 	if b.Table == nil {
+// 		return nil, fmt.Errorf("%s: batch has no table", b.Ref)
+// 	}
+// 	if !i.has(b.Ref) {
+// 		return nil, fmt.Errorf("%s: not in the catalog definition", b.Ref)
+// 	}
+// 	if b.Table.NumRows() == 0 {
+// 		return nil, nil
+// 	}
+// 	tbl, err := i.tableOf(b.Ref)
+// 	if err != nil {
+// 		return nil, err
+// 	}
+// 	props := iceberg.Properties{}
+// 	maps.Copy(props, i.props)
+// 	if b.Source != nil {
+// 		// The raw file the rows were parsed from (storage.SourceProps).
+// 		maps.Copy(props, storage.SourceProps(*b.Source))
+// 	}
+// 	n, err := tbl.replace(ctx, b.Table, props)
+// 	if err != nil {
+// 		return nil, err
+// 	}
+// 	return []storage.Output{{
+// 		Ref: b.Ref, Kind: KindIceberg, Rows: n,
+// 		Path: i.cfg.Namespace(b.Ref.Database) + "." + b.Ref.Def.Name,
+// 	}}, nil
+// }
+
+// lookup is the open table named table in the database the definition
+// names database (its declared name): an error if the definition does
+// not declare it or (ErrNotInCatalog) the catalog does not hold it.
+func (i *Iceberg) lookup(database, table string) (*LiveTable, error) {
+	if t, ok := i.tables[tableKey{database, table}]; ok {
+		return t, nil
+	}
+	for _, ref := range i.def.Refs() {
+		if ref.Database == database && ref.Def.Name == table {
+			return nil, fmt.Errorf("%s.%s: %w", database, table, ErrNotInCatalog)
+		}
+	}
+	return nil, fmt.Errorf("%s.%s: not in the catalog definition %s", database, table, i.def.Name)
+}
+
+// snapshotProps is the summary of a snapshot this connection commits: its
+// Properties.
+func (i *Iceberg) snapshotProps() iceberg.Properties {
+	props := iceberg.Properties{}
+	maps.Copy(props, i.props)
+	return props
+}
+
+// Append adds data, full rows of the table, to database.table as one
+// snapshot and returns the number of rows written. It only adds: appending
+// the same rows twice duplicates them (Replace is the idempotent write).
+// data is checked against the table's definition and written in the
+// table's own column order. No rows writes nothing. The caller keeps
+// ownership of data.
+func (i *Iceberg) Append(ctx context.Context, database, table string, data arrow.Table) (int64, error) {
+	t, err := i.lookup(database, table)
+	if err != nil {
+		return 0, err
+	}
+	return t.append(ctx, data, i.snapshotProps())
+}
+
+// Replace writes data, full rows of the table, to database.table as one
+// snapshot, first deleting in the same commit the rows of each of data's
+// streams (stream_edid) within that stream's time span in data. Writing the
+// same rows again therefore leaves one copy of them, and re-writing a file
+// with a fixed parser replaces its old rows. A time before EarliestTime or
+// after now+FutureSlack is an error, so one bad time cannot widen the
+// delete. It returns the number of rows written; no rows writes nothing.
+// The caller keeps ownership of data.
+func (i *Iceberg) Replace(ctx context.Context, database, table string, data arrow.Table) (int64, error) {
+	t, err := i.lookup(database, table)
+	if err != nil {
+		return 0, err
+	}
+	return t.replace(ctx, []arrow.Table{data}, i.snapshotProps())
+}
+
+// Scan reads the rows of database.table that q selects (see
+// storage.Selection; q.Tables is ignored), at the connection's current snapshot of the table, batch by
+// batch, with q.Columns in that order (all, in table order, when empty). It
+// returns the batches' schema and an iterator over them; the caller
+// releases each batch. Nothing is read until the iterator is ranged over.
+func (i *Iceberg) Scan(ctx context.Context, database, table string, q storage.Selection) (*arrow.Schema, iter.Seq2[arrow.RecordBatch, error], error) {
+	t, err := i.lookup(database, table)
+	if err != nil {
+		return nil, nil, err
+	}
+	filter, err := q.Filter(t.def)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s.%s: %w", database, table, err)
+	}
+	return t.scan(ctx, filter, q.Columns)
+}
+
+// Tables are the open tables, by database (as the definition names it,
+// its declared name) and table name. A table the definition declares
+// but the catalog does not hold (opened without Create) is absent. The maps
+// are new on each call; the tables are the connection's own.
+func (i *Iceberg) Tables() map[string]map[string]*LiveTable {
+	out := map[string]map[string]*LiveTable{}
+	for key, t := range i.tables {
+		if out[key.database] == nil {
+			out[key.database] = map[string]*LiveTable{}
+		}
+		out[key.database][key.name] = t
+	}
+	return out
 }

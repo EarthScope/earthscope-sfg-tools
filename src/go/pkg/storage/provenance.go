@@ -19,10 +19,14 @@ const (
 	PropSourceFiles  = "sfg.source-files"
 )
 
-// A SourceFile is a raw file rows were parsed from.
+// A SourceFile is a raw file rows were parsed from. FileType is the file
+// type the Reader read it as (e.g. NOV770), when it knows; it is not
+// recorded in the properties (SourceProps), so it is empty in SourceFiles
+// read back.
 type SourceFile struct {
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256"`
+	FileType string `json:"-"`
 }
 
 // HashFile is the file at path with its hex SHA-256.

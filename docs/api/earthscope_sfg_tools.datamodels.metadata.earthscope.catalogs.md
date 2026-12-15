@@ -2,30 +2,30 @@
 
 `earthscope_sfg_tools.datamodels.metadata.earthscope.catalogs`
 
-_No docstring._
+Top-level metadata catalogs aggregating sites, networks, and stations.
 
 ## class `CatalogType`
 
-_No docstring._
+Distinguishes a metadata catalog from a TileDB-data catalog.
 
 ## class `MetaDataCatalog`
 
-_No docstring._
+Top-level catalog of all networks/stations, in metadata or data mode.
 
 **Fields**
 
 | Name | Type | Description |
 |---|---|---|
-| `name` | `str \| None` | The catalog name |
+| `name` | `Union` | The catalog name |
 | `networks` | `dict` | Network catalog |
-| `info` | `str \| None` | Optional catalog meta |
+| `info` | `Union` | Optional catalog meta |
 | `type` | `CatalogType` | Catalog Type (meta-data or data) |
 
 **Methods**
 
 ### `MetaDataCatalog.serialize_type(self, value: earthscope_sfg_tools.datamodels.metadata.earthscope.catalogs.CatalogType) -> str`
 
-_No docstring._
+Serialize the ``CatalogType`` enum as its string value.
 
 ### `MetaDataCatalog.show(self)`
 
@@ -77,7 +77,7 @@ Outputs the JSON representation of the catalog data to the console.
 
 ## class `NetworkData`
 
-_No docstring._
+A named network of stations (sites or data references).
 
 **Fields**
 
@@ -88,7 +88,7 @@ _No docstring._
 
 ## class `StationData`
 
-_No docstring._
+TileDB URIs for one station's observation data arrays.
 
 **Fields**
 

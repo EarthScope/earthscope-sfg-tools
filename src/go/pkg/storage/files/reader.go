@@ -2,18 +2,19 @@ package files
 
 import (
 	"context"
-	encsv "encoding/csv"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/compute"
-	"github.com/apache/arrow-go/v18/arrow/csv"
+	arrowcsv "github.com/apache/arrow-go/v18/arrow/csv"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet/file"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
@@ -23,37 +24,14 @@ import (
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
-// Reader reads the layout the Writer produces, <dir>/<database>/<table>/
-// <name>.<ext>, one Batch per file. A directory <database>/<table> that
-// names no table of earthscope.SFG is logged and ignored.
-//
-// A CSV is typed by its table's Arrow schema (TableDef.ArrowSchema), so
-// timestamps, floats and nulls come back as they were written; its header
-// names the columns, which may be any subset in any order. A Parquet file
-// keeps the Arrow schema it was written with. A Parquet file's Batch has
-// the Source the Writer recorded in its metadata: the raw file its rows
-// were parsed from (path and SHA-256), so provenance flows on to a sink that
-// records it. A Parquet file without that record (written by another tool,
-// or from rows of several raw files) and every CSV, which cannot carry it,
-// have no Source. A file that cannot be read is a Batch with Err (naming the
-// file) and the read goes on.
-//
-// Read applies sel.Tables, sel.Columns, and sel.Scope and sel.LogSources
-// as a filter on stream_edid (the same rows storage.Selection.Filter picks
-// from Iceberg); sel.Window is not applied. A file with no row left
-// yields no Batch.
 type Reader struct {
 	dir    string
 	format Format
 	tables []schema.TableRef
 }
 
-// NewReader makes a Reader of the format files under dir. Only CSV and
-// Parquet can be read. It fails if dir is not a directory.
 func NewReader(dir string, format Format) (*Reader, error) {
-	switch format {
-	case CSV, Parquet:
-	default:
+	if format != CSV && format != Parquet {
 		return nil, fmt.Errorf("cannot read table format %q (want %s or %s)", format, Parquet, CSV)
 	}
 	info, err := os.Stat(dir)
@@ -64,25 +42,26 @@ func NewReader(dir string, format Format) (*Reader, error) {
 		return nil, fmt.Errorf("%s is not a directory", dir)
 	}
 	r := &Reader{dir: dir, format: format}
-	dbs, err := os.ReadDir(dir)
+	databases, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
 	}
-	for _, db := range dbs {
-		if !db.IsDir() {
+	for _, database := range databases {
+		if !database.IsDir() {
 			continue
 		}
-		tbls, err := os.ReadDir(filepath.Join(dir, db.Name()))
+		tables, err := os.ReadDir(filepath.Join(dir, database.Name()))
 		if err != nil {
 			return nil, err
 		}
-		for _, tb := range tbls {
-			if !tb.IsDir() {
+		for _, table := range tables {
+			if !table.IsDir() {
 				continue
 			}
-			ref, err := earthscope.SFG.Find(db.Name() + "." + tb.Name())
+			ref, err := earthscope.SFG.Find(database.Name() + "." + table.Name())
 			if err != nil {
-				slog.Warn("ignoring a directory that is not a table", "path", filepath.Join(dir, db.Name(), tb.Name()), "error", err)
+				slog.Warn("ignoring a directory that is not a table", "path",
+					filepath.Join(dir, database.Name(), table.Name()), "error", err)
 				continue
 			}
 			if len(r.filesOf(ref)) > 0 {
@@ -93,18 +72,22 @@ func NewReader(dir string, format Format) (*Reader, error) {
 	return r, nil
 }
 
-// Tables are the tables with at least one file of the Reader's format.
 func (r *Reader) Tables() []schema.TableRef { return slices.Clone(r.tables) }
 
-// filesOf are the files of ref's directory in the Reader's format, sorted.
 func (r *Reader) filesOf(ref schema.TableRef) []string {
 	paths, _ := filepath.Glob(filepath.Join(r.dir, ref.Database, ref.Def.Name, "*."+r.format.Ext()))
 	slices.Sort(paths)
 	return paths
 }
 
-// Read yields one Batch per file of each selected table.
+// Read yields each file of the selected tables (all when sel.Tables is
+// empty) as one Batch, keeping the rows of sel's scope and log sources and,
+// when set, only sel.Columns; a file left with no rows is not yielded. It
+// refuses a Window or FileNames (storage.Selection.Check).
 func (r *Reader) Read(ctx context.Context, sel storage.Selection, yield func(storage.Batch) error) error {
+	if err := sel.Check("files", storage.FieldColumns, storage.FieldFileType); err != nil {
+		return err
+	}
 	match, err := sel.StreamMatcher()
 	if err != nil {
 		return err
@@ -112,17 +95,6 @@ func (r *Reader) Read(ctx context.Context, sel storage.Selection, yield func(sto
 	refs := sel.Tables
 	if len(refs) == 0 {
 		refs = r.tables
-	}
-	for _, ref := range refs {
-		schema, err := ref.Def.ArrowSchema()
-		if err != nil {
-			return err
-		}
-		for _, col := range sel.Columns {
-			if !schema.HasField(col) {
-				return fmt.Errorf("%s has no column %q", ref, col)
-			}
-		}
 	}
 	for _, ref := range refs {
 		for _, path := range r.filesOf(ref) {
@@ -142,36 +114,36 @@ func (r *Reader) Read(ctx context.Context, sel storage.Selection, yield func(sto
 	return nil
 }
 
-// readFile reads one file into a Batch, whose Err is set on failure.
-func (r *Reader) readFile(ctx context.Context, ref schema.TableRef, path string, columns []string, match func(string) bool) storage.Batch {
-	b := storage.Batch{Ref: ref}
+func (r *Reader) readFile(
+	ctx context.Context,
+	ref schema.TableRef,
+	path string,
+	columns []string,
+	match func(string) bool,
+) storage.Batch {
 	fail := func(err error) storage.Batch {
-		b.Err = fmt.Errorf("%s: %w", path, err)
-		return b
+		return storage.Batch{Ref: ref, Err: fmt.Errorf("%s: %w", path, err)}
 	}
 	var (
-		tbl arrow.Table
-		err error
+		table  arrow.Table
+		source *storage.SourceFile
+		err    error
 	)
-	switch r.format {
-	case CSV:
-		tbl, err = readCSV(path, ref.Def)
-	default:
-		tbl, b.Source, err = readParquet(ctx, path)
+	if r.format == CSV {
+		table, err = readCSV(path, ref.Def)
+	} else {
+		table, source, err = readParquet(ctx, path)
 	}
 	if err != nil {
 		return fail(err)
 	}
-	if tbl, err = filterTable(ctx, tbl, match, columns); err != nil {
+	table, err = filterTable(table, match, columns)
+	if err != nil {
 		return fail(err)
 	}
-	b.Table = tbl
-	return b
+	return storage.Batch{Ref: ref, Table: table, Source: source}
 }
 
-// readCSV reads a CSV written by the Writer, typed by def's Arrow schema.
-// Columns in the header are read in the header's order; any column of the
-// schema may be absent.
 func readCSV(path string, def schema.TableDef) (arrow.Table, error) {
 	full, err := def.ArrowSchema()
 	if err != nil {
@@ -182,139 +154,149 @@ func readCSV(path string, def schema.TableDef) (arrow.Table, error) {
 		return nil, err
 	}
 	defer f.Close()
-	// The header names the columns; each is typed by the table's schema.
-	header, err := csvHeader(f)
+	header, err := csv.NewReader(f).Read()
 	if err != nil {
+		if err == io.EOF {
+			return nil, fmt.Errorf("no header row")
+		}
 		return nil, err
 	}
 	fields := make([]arrow.Field, len(header))
 	for i, name := range header {
-		idx := full.FieldIndices(name)
-		if len(idx) != 1 {
+		indices := full.FieldIndices(name)
+		if len(indices) != 1 {
 			return nil, fmt.Errorf("column %q is not a column of %s", name, def.Name)
 		}
-		fields[i] = full.Field(idx[0])
+		fields[i] = full.Field(indices[0])
 	}
 	if _, err := f.Seek(0, 0); err != nil {
 		return nil, err
 	}
-	rdr := csv.NewReader(f, arrow.NewSchema(fields, nil), csv.WithHeader(true),
-		csv.WithNullReader(true, ""), csv.WithChunk(65536), csv.WithAllocator(memory.DefaultAllocator))
-	defer rdr.Release()
-	var recs []arrow.RecordBatch
-	for rdr.Next() {
-		rec := rdr.RecordBatch()
-		rec.Retain()
-		recs = append(recs, rec)
+	reader := arrowcsv.NewReader(f, arrow.NewSchema(fields, nil),
+		arrowcsv.WithHeader(true), arrowcsv.WithNullReader(true, ""), arrowcsv.WithChunk(65536),
+		arrowcsv.WithAllocator(memory.DefaultAllocator))
+	defer reader.Release()
+	var records []arrow.RecordBatch
+	for reader.Next() {
+		record := reader.RecordBatch()
+		record.Retain()
+		records = append(records, record)
 	}
-	release := func() {
-		for _, rec := range recs {
-			rec.Release()
+	if err := reader.Err(); err != nil {
+		for _, record := range records {
+			record.Release()
 		}
-	}
-	if err := rdr.Err(); err != nil {
-		release()
 		return nil, err
 	}
-	tbl := array.NewTableFromRecords(arrow.NewSchema(fields, nil), recs)
-	release()
-	return tbl, nil
-}
-
-// csvHeader is the first record of f.
-func csvHeader(f *os.File) ([]string, error) {
-	h, err := encsv.NewReader(f).Read()
-	if err == io.EOF {
-		return nil, fmt.Errorf("no header row")
+	table := array.NewTableFromRecords(arrow.NewSchema(fields, nil), records)
+	for _, record := range records {
+		record.Release()
 	}
-	return h, err
+	return table, nil
 }
 
-// readParquet reads a whole Parquet file as written by the Writer, and the
-// one raw file it records as its source (nil if none, or several).
 func readParquet(ctx context.Context, path string) (arrow.Table, *storage.SourceFile, error) {
 	pf, err := file.OpenParquetFile(path, false)
 	if err != nil {
 		return nil, nil, err
 	}
 	defer pf.Close()
-	kv := pf.MetaData().KeyValueMetadata()
-	srcs, err := storage.SourcesOf(func(key string) (string, bool) {
-		v := kv.FindValue(key)
-		if v == nil {
+	metadata := pf.MetaData().KeyValueMetadata()
+	sources, err := storage.SourcesOf(func(key string) (string, bool) {
+		value := metadata.FindValue(key)
+		if value == nil {
 			return "", false
 		}
-		return *v, true
+		return *value, true
 	})
 	if err != nil {
 		return nil, nil, err
 	}
-	var src *storage.SourceFile
-	if len(srcs) == 1 {
-		src = &srcs[0]
+	var source *storage.SourceFile
+	if len(sources) == 1 {
+		source = &sources[0]
 	}
-	fr, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
+	reader, err := pqarrow.NewFileReader(pf, pqarrow.ArrowReadProperties{}, memory.DefaultAllocator)
 	if err != nil {
 		return nil, nil, err
 	}
-	tbl, err := fr.ReadTable(ctx)
-	return tbl, src, err
+	table, err := reader.ReadTable(ctx)
+	return table, source, err
 }
 
-// filterTable keeps the rows of tbl whose stream_edid match accepts (all, if
-// it has no such column) and the columns, in that order (all when empty). It
-// releases tbl and returns the new table.
-func filterTable(ctx context.Context, tbl arrow.Table, match func(string) bool, columns []string) (arrow.Table, error) {
-	defer tbl.Release()
-	if idx := tbl.Schema().FieldIndices(schema.StreamEDID); len(idx) == 1 && tbl.NumRows() > 0 {
-		var mask []bool
-		keep := 0
-		for _, chunk := range tbl.Column(idx[0]).Data().Chunks() {
-			col, ok := chunk.(*array.String)
+func filterTable(
+	table arrow.Table,
+	match func(string) bool,
+	columns []string,
+) (arrow.Table, error) {
+	defer table.Release()
+	indices := table.Schema().FieldIndices(schema.StreamEDID)
+	mask := make([]bool, 0, table.NumRows())
+	keep := 0
+	if len(indices) == 1 {
+		for _, chunk := range table.Column(indices[0]).Data().Chunks() {
+			values, ok := chunk.(*array.String)
 			if !ok {
 				return nil, fmt.Errorf("%s is not a string column", schema.StreamEDID)
 			}
-			for i := range col.Len() {
-				m := col.IsValid(i) && match(col.Value(i))
-				mask = append(mask, m)
-				if m {
+			for row := range values.Len() {
+				accepted := values.IsValid(row) && match(values.Value(row))
+				mask = append(mask, accepted)
+				if accepted {
 					keep++
 				}
 			}
 		}
-		if keep < len(mask) {
-			bld := array.NewBooleanBuilder(memory.DefaultAllocator)
-			bld.AppendValues(mask, nil)
-			maskArr := bld.NewArray()
-			bld.Release()
-			defer maskArr.Release()
-			out, err := compute.FilterTable(ctx, tbl, compute.NewDatum(maskArr), compute.DefaultFilterOptions())
-			if err != nil {
-				return nil, err
-			}
-			// FilterTable's result is a new table; tbl is released by defer.
-			return projectTable(out, columns)
-		}
 	}
-	tbl.Retain()
-	return projectTable(tbl, columns)
+	filtered := table
+	filtered.Retain()
+	if len(mask) > 0 && keep < len(mask) {
+		builder := array.NewBooleanBuilder(memory.DefaultAllocator)
+		builder.AppendValues(mask, nil)
+		arrayMask := builder.NewArray()
+		builder.Release()
+		filtered.Release()
+		result, err := compute.FilterTable(
+			context.Background(), table, compute.NewDatum(arrayMask),
+			compute.DefaultFilterOptions(),
+		)
+		arrayMask.Release()
+		if err != nil {
+			return nil, err
+		}
+		filtered = result
+	}
+	return projectTable(filtered, columns)
 }
 
-// projectTable keeps columns of tbl, in that order, releasing tbl.
-func projectTable(tbl arrow.Table, columns []string) (arrow.Table, error) {
+func projectTable(table arrow.Table, columns []string) (arrow.Table, error) {
 	if len(columns) == 0 {
-		return tbl, nil
+		return table, nil
 	}
-	defer tbl.Release()
+	defer table.Release()
 	fields := make([]arrow.Field, len(columns))
 	cols := make([]arrow.Column, len(columns))
 	for i, name := range columns {
-		idx := tbl.Schema().FieldIndices(name)
-		if len(idx) != 1 {
+		indices := table.Schema().FieldIndices(name)
+		if len(indices) != 1 {
 			return nil, fmt.Errorf("no column %q", name)
 		}
-		fields[i] = tbl.Schema().Field(idx[0])
-		cols[i] = *tbl.Column(idx[0])
+		fields[i] = table.Schema().Field(indices[0])
+		cols[i] = *table.Column(indices[0])
 	}
-	return array.NewTable(arrow.NewSchema(fields, nil), cols, tbl.NumRows()), nil
+	return array.NewTable(arrow.NewSchema(fields, nil), cols, table.NumRows()), nil
+}
+
+// ReadTableFile reads one table file at path, a Parquet or CSV file of ref
+// (told by its extension), whole: the rows, typed by ref's schema for a
+// CSV. The caller releases the table.
+func ReadTableFile(ctx context.Context, path string, ref schema.TableRef) (arrow.Table, error) {
+	switch Format(strings.TrimPrefix(filepath.Ext(path), ".")) {
+	case CSV:
+		return readCSV(path, ref.Def)
+	case Parquet:
+		table, _, err := readParquet(ctx, path)
+		return table, err
+	}
+	return nil, fmt.Errorf("%s: not a %s or %s file", path, Parquet, CSV)
 }

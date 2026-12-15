@@ -1,7 +1,5 @@
-// Package earthscope declares EarthScope's SFG catalog: its databases, the
-// table definitions with their row structs, table refs, log sources, file
-// types and the log/product names in stream EDIDs. A table is a Go struct
-// whose fields are its columns and a definition made from it with
-// schema.Define (e.g. INSPVA and INSPVATable). It holds declarations only,
-// built from package schema and edid; parsers are in fileparse.
+// Package earthscope declares the SFG catalog: its databases, one per
+// level, the tables (from package schema) each lists, and the refs that
+// name a table in a database (GNSSA_L0, L0INSPVA, SFG). It holds
+// declarations only.
 package earthscope

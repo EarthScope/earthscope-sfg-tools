@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 )
 
 // CheckDefinitions reports inconsistencies between the declarations: a ref
@@ -35,7 +35,7 @@ func CheckDefinitions() error {
 		}
 	}
 	for _, ref := range SFG.Refs() {
-		seen := map[edid.LogSource]bool{}
+		seen := map[fileid.LogSource]bool{}
 		for _, s := range ref.Def.Sources {
 			if seen[s] {
 				errs = append(errs, fmt.Sprintf("table %s lists log source %s twice", ref, s))

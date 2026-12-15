@@ -1,15 +1,12 @@
-"""Tests for QCPIN RANGEA -> NovAtel ASCII -> RINEX conversion."""
+"""Tests for QCPIN RANGEA to NovAtel ASCII, and QCPIN to RINEX through sfg."""
 
 import json
 from pathlib import Path
 
 import pytest
 
-from earthscope_sfg_tools.novatel_tools import qcpin_to_rinex
-from earthscope_sfg_tools.novatel_tools.novatel_ascii_operations import (
-    qcpin_to_novatelpin,
-)
-from earthscope_sfg_tools.utils.go_utils import BinaryNotFoundError, find_binary
+from earthscope_sfg_tools.novatel_tools import qcpin_to_novatelpin
+from earthscope_sfg_tools.sfg import BinaryNotFoundError, Sfg
 
 DFOP00 = Path(__file__).parent / "data" / "test_gcc1_20250822_DFOP00.raw"
 
@@ -36,11 +33,11 @@ def test_qcpin_to_novatelpin_writes_sorted_rangea(qcpin, tmp_path):
 
 def test_qcpin_to_rinex(qcpin, tmp_path):
     try:
-        find_binary()
+        sfg = Sfg()
     except BinaryNotFoundError:
         pytest.skip("sfg binary not available")
     outdir = tmp_path / "out"
     outdir.mkdir()
-    rinex = qcpin_to_rinex(qcpin, outdir, site="GCC1")
-    assert [p.suffix for p in rinex] == [".rnx"]
-    assert rinex[0].stat().st_size > 0
+    res = sfg.rinex_export(outdir, paths=qcpin, settings={"marker_name": "GCC1"})
+    assert [p.suffix for p in res.paths] == [".rnx"]
+    assert res.paths[0].stat().st_size > 0

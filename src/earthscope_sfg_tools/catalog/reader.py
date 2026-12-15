@@ -50,7 +50,10 @@ def open_catalog(
         if not (wh / "catalog.db").exists():
             raise FileNotFoundError(f"no catalog.db in {wh}")
         return load_catalog(
-            "default", type="sql", uri=f"sqlite:///{wh}/catalog.db", warehouse=f"file://{wh}"
+            "default",
+            type="sql",
+            uri=f"sqlite:///{wh}/catalog.db",
+            warehouse=f"file://{wh}",
         )
     if type == "glue":
         props = {"type": "glue", "warehouse": str(warehouse)}
@@ -66,7 +69,9 @@ EDID_SEP = "."
 
 def stream_edid(scope: Scope, file_type: str, log_source: str) -> str:
     """The stream EDID of a Level 0 stream: network.station.campaign.file_type.log_source."""
-    return EDID_SEP.join((scope.network, scope.station, scope.campaign, file_type, log_source))
+    return EDID_SEP.join(
+        (scope.network, scope.station, scope.campaign, file_type, log_source)
+    )
 
 
 class Level0Reader:
@@ -129,9 +134,14 @@ class Level0Reader:
             raise ValueError("log_source needs file_type")
         if file_type is not None:
             if log_source is not None:
-                expr = And(expr, EqualTo("stream_edid", stream_edid(scope, file_type, log_source)))
+                expr = And(
+                    expr,
+                    EqualTo("stream_edid", stream_edid(scope, file_type, log_source)),
+                )
             else:
-                prefix = EDID_SEP.join((scope.network, scope.station, scope.campaign, file_type, ""))
+                prefix = EDID_SEP.join(
+                    (scope.network, scope.station, scope.campaign, file_type, "")
+                )
                 expr = And(expr, StartsWith("stream_edid", prefix))
         if streams is not None:
             expr = And(expr, In("stream_edid", set(streams)))

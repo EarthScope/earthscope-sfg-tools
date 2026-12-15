@@ -8,15 +8,15 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 )
 
 // Build turns rows into an Arrow table with the table's full schema
-// (ArrowSchema): stream_edid is edid.Stream(scope, row.LogSource), and each
+// (ArrowSchema): stream_edid is fileid.NewStream(scope, row.LogSource), and each
 // field is appended to its column as is (a nil pointer as null). Rows hold
 // UTC times; Build converts no time scale. A DefineExternal table builds
 // with its own builder. The caller releases the table.
-func (t Table[R]) Build(rows []R, scope edid.Scope) (arrow.Table, error) {
+func (t Table[R]) Build(rows []R, scope fileid.Scope) (arrow.Table, error) {
 	if t.build != nil {
 		return t.build(rows, scope)
 	}
@@ -46,7 +46,7 @@ func (t Table[R]) Build(rows []R, scope edid.Scope) (arrow.Table, error) {
 	for i := range rows {
 		row := rv.Index(i)
 		src := row.FieldByIndex(t.plan.row).Addr().Interface().(*Row).LogSource
-		stream.Append(edid.Stream(scope, src))
+		stream.Append(fileid.NewStream(scope, src).String())
 		for j, f := range t.plan.fields {
 			appends[j](row.Field(f.index))
 		}

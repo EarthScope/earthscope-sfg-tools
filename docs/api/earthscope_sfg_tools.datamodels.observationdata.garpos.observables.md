@@ -16,14 +16,14 @@ one-way travel time, signal diagnostics, TAT, and SNR.
 
 | Name | Type | Description |
 |---|---|---|
-| `transponderID` | `<pandera.common.AnnotationInfo object at 0x7ff6a5b81070>` |  |
-| `pingTime` | `<pandera.common.AnnotationInfo object at 0x7ff6a5b567b0>` |  |
-| `returnTime` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1afc0>` |  |
-| `tt` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19370>` |  |
-| `dbv` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1af30>` |  |
-| `xc` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1b050>` |  |
-| `snr` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1b080>` |  |
-| `tat` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1ac00>` |  |
+| `transponderID` | `<pandera.common.AnnotationInfo object at 0x16b2e4a50>` |  |
+| `pingTime` | `<pandera.common.AnnotationInfo object at 0x16b2e4af0>` |  |
+| `returnTime` | `<pandera.common.AnnotationInfo object at 0x16b2e4b90>` |  |
+| `tt` | `<pandera.common.AnnotationInfo object at 0x16b2e4c30>` |  |
+| `dbv` | `<pandera.common.AnnotationInfo object at 0x16b2e4cd0>` |  |
+| `xc` | `<pandera.common.AnnotationInfo object at 0x16b2e4d70>` |  |
+| `snr` | `<pandera.common.AnnotationInfo object at 0x16b2e4e10>` |  |
+| `tat` | `<pandera.common.AnnotationInfo object at 0x16b2e4eb0>` |  |
 
 ## class `GARPOSShotDataFrame`
 
@@ -37,32 +37,32 @@ epochs, plus optional position standard deviations.
 
 | Name | Type | Description |
 |---|---|---|
-| `transponderID` | `<pandera.common.AnnotationInfo object at 0x7ff6a63a0d70>` |  |
-| `pingTime` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1b110>` |  |
-| `returnTime` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1b410>` |  |
-| `tt` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a1b3e0>` |  |
-| `dbv` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85100>` |  |
-| `xc` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a84fb0>` |  |
-| `snr` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85040>` |  |
-| `tat` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85160>` |  |
-| `head0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a851c0>` |  |
-| `pitch0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85220>` |  |
-| `roll0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85280>` |  |
-| `east0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a852e0>` |  |
-| `north0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a852b0>` |  |
-| `up0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a850a0>` |  |
-| `head1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85310>` |  |
-| `pitch1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85340>` |  |
-| `roll1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85370>` |  |
-| `east1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a853a0>` |  |
-| `north1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a853d0>` |  |
-| `up1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85400>` |  |
-| `east_std0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85430>` |  |
-| `north_std0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85460>` |  |
-| `up_std0` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85490>` |  |
-| `east_std1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a854c0>` |  |
-| `north_std1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a854f0>` |  |
-| `up_std1` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85520>` |  |
+| `transponderID` | `<pandera.common.AnnotationInfo object at 0x16b2e5590>` |  |
+| `pingTime` | `<pandera.common.AnnotationInfo object at 0x16b2e5630>` |  |
+| `returnTime` | `<pandera.common.AnnotationInfo object at 0x16b2e56d0>` |  |
+| `tt` | `<pandera.common.AnnotationInfo object at 0x16b2e5770>` |  |
+| `dbv` | `<pandera.common.AnnotationInfo object at 0x16b2e5810>` |  |
+| `xc` | `<pandera.common.AnnotationInfo object at 0x16b2e58b0>` |  |
+| `snr` | `<pandera.common.AnnotationInfo object at 0x16b2e5950>` |  |
+| `tat` | `<pandera.common.AnnotationInfo object at 0x16b2e59f0>` |  |
+| `head0` | `<pandera.common.AnnotationInfo object at 0x16b2e5a90>` |  |
+| `pitch0` | `<pandera.common.AnnotationInfo object at 0x16b2e5b30>` |  |
+| `roll0` | `<pandera.common.AnnotationInfo object at 0x16b2e5bd0>` |  |
+| `east0` | `<pandera.common.AnnotationInfo object at 0x16b2e5c70>` |  |
+| `north0` | `<pandera.common.AnnotationInfo object at 0x16b2e5d10>` |  |
+| `up0` | `<pandera.common.AnnotationInfo object at 0x16b2e5db0>` |  |
+| `head1` | `<pandera.common.AnnotationInfo object at 0x16b2e5e50>` |  |
+| `pitch1` | `<pandera.common.AnnotationInfo object at 0x16b2e5ef0>` |  |
+| `roll1` | `<pandera.common.AnnotationInfo object at 0x16b2e5f90>` |  |
+| `east1` | `<pandera.common.AnnotationInfo object at 0x16b2e6030>` |  |
+| `north1` | `<pandera.common.AnnotationInfo object at 0x16b2e60d0>` |  |
+| `up1` | `<pandera.common.AnnotationInfo object at 0x16b2e6170>` |  |
+| `east_std0` | `<pandera.common.AnnotationInfo object at 0x16b2e6210>` |  |
+| `north_std0` | `<pandera.common.AnnotationInfo object at 0x16b2e62b0>` |  |
+| `up_std0` | `<pandera.common.AnnotationInfo object at 0x16b2e6350>` |  |
+| `east_std1` | `<pandera.common.AnnotationInfo object at 0x16b2e63f0>` |  |
+| `north_std1` | `<pandera.common.AnnotationInfo object at 0x16b2e6490>` |  |
+| `up_std1` | `<pandera.common.AnnotationInfo object at 0x16b2e6530>` |  |
 
 ## class `IMUPositionDataFrame`
 
@@ -75,22 +75,22 @@ Std-dev fields are nullable because they may not be populated by all receivers.
 
 | Name | Type | Description |
 |---|---|---|
-| `time` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85550>` |  |
-| `azimuth` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a876b0>` |  |
-| `pitch` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85c10>` |  |
-| `roll` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a85be0>` |  |
-| `latitude` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a87fb0>` |  |
-| `longitude` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90110>` |  |
-| `height` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90140>` |  |
-| `northVelocity` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a900b0>` |  |
-| `eastVelocity` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a901d0>` |  |
-| `upVelocity` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a901a0>` |  |
-| `latitude_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90170>` |  |
-| `longitude_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90200>` |  |
-| `height_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90230>` |  |
-| `northVelocity_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90260>` |  |
-| `eastVelocity_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90290>` |  |
-| `upVelocity_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a902c0>` |  |
-| `roll_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a902f0>` |  |
-| `pitch_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90320>` |  |
-| `azimuth_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a90350>` |  |
+| `time` | `<pandera.common.AnnotationInfo object at 0x16b28d6d0>` |  |
+| `azimuth` | `<pandera.common.AnnotationInfo object at 0x16b2e68f0>` |  |
+| `pitch` | `<pandera.common.AnnotationInfo object at 0x16b2e6990>` |  |
+| `roll` | `<pandera.common.AnnotationInfo object at 0x16b2e6a30>` |  |
+| `latitude` | `<pandera.common.AnnotationInfo object at 0x16b2e6ad0>` |  |
+| `longitude` | `<pandera.common.AnnotationInfo object at 0x16b2e6b70>` |  |
+| `height` | `<pandera.common.AnnotationInfo object at 0x16b2e6c10>` |  |
+| `northVelocity` | `<pandera.common.AnnotationInfo object at 0x16b2e6cb0>` |  |
+| `eastVelocity` | `<pandera.common.AnnotationInfo object at 0x16b2e6d50>` |  |
+| `upVelocity` | `<pandera.common.AnnotationInfo object at 0x16b2e6df0>` |  |
+| `latitude_std` | `<pandera.common.AnnotationInfo object at 0x16b2e6e90>` |  |
+| `longitude_std` | `<pandera.common.AnnotationInfo object at 0x16b2e6f30>` |  |
+| `height_std` | `<pandera.common.AnnotationInfo object at 0x16b2e6fd0>` |  |
+| `northVelocity_std` | `<pandera.common.AnnotationInfo object at 0x16b2e7070>` |  |
+| `eastVelocity_std` | `<pandera.common.AnnotationInfo object at 0x16b2e7110>` |  |
+| `upVelocity_std` | `<pandera.common.AnnotationInfo object at 0x16b2e71b0>` |  |
+| `roll_std` | `<pandera.common.AnnotationInfo object at 0x16b2e7250>` |  |
+| `pitch_std` | `<pandera.common.AnnotationInfo object at 0x16b2e72f0>` |  |
+| `azimuth_std` | `<pandera.common.AnnotationInfo object at 0x16b2e7390>` |  |

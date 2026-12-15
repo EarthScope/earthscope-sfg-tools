@@ -13,7 +13,10 @@ def _site(**overrides) -> Site:
     tp = lambda addr, start: {  # noqa: E731
         "address": addr,
         "start": start,
-        "tat": [{"value": 200.0, "start": start, "end": "2025-09-15T02:26:00"}, {"value": 80.0, "start": "2025-09-15T02:26:00"}],
+        "tat": [
+            {"value": 200.0, "start": start, "end": "2025-09-15T02:26:00"},
+            {"value": 80.0, "start": "2025-09-15T02:26:00"},
+        ],
     }
     data = {
         "names": ["NBR1"],
@@ -64,41 +67,58 @@ def test_from_survey():
 
 
 def test_window_excludes_retired_benchmarks():
-    s = PosfilterSite.from_metadata(_site(), "2025_A_1126", start="2025-09-16", end="2025-09-17")
+    s = PosfilterSite.from_metadata(
+        _site(), "2025_A_1126", start="2025-09-16", end="2025-09-17"
+    )
     assert [t.address for t in s.transponders] == ["5209", "5210"]
 
 
 def test_errors():
     with pytest.raises(ValueError, match="NBR1-9"):
-        PosfilterSite.from_metadata(_site(), "2025_A_1126", survey="S2")  # unknown benchmark
+        PosfilterSite.from_metadata(
+            _site(), "2025_A_1126", survey="S2"
+        )  # unknown benchmark
     with pytest.raises(ValueError, match="campaign"):
         PosfilterSite.from_metadata(_site(), "2099_A_0000")
     with pytest.raises(ValueError, match="arrayCenter"):
         PosfilterSite.from_metadata(_site(arrayCenter=None), "2025_A_1126", survey="S1")
     with pytest.raises(ValueError, match="not both"):
-        PosfilterSite.from_metadata(_site(), "2025_A_1126", survey="S1", start="2025-09-14")
+        PosfilterSite.from_metadata(
+            _site(), "2025_A_1126", survey="S1", start="2025-09-14"
+        )
 
 
 def test_tat_change_within_window_is_an_error():
     # The fixture's TATs change at 2025-09-15T02:26.
     with pytest.raises(ValueError, match="TAT changes"):
-        PosfilterSite.from_metadata(_site(), "2025_A_1126", start="2025-09-15T02:00", end="2025-09-15T03:00")
-    s = PosfilterSite.from_metadata(_site(), "2025_A_1126", start="2025-09-15T03:00", end="2025-09-15T04:00")
+        PosfilterSite.from_metadata(
+            _site(), "2025_A_1126", start="2025-09-15T02:00", end="2025-09-15T03:00"
+        )
+    s = PosfilterSite.from_metadata(
+        _site(), "2025_A_1126", start="2025-09-15T03:00", end="2025-09-15T04:00"
+    )
     assert [t.tat for t in s.transponders] == [0.08, 0.08]
 
 
 def test_trigger_delay_not_in_twtt():
     site = _site()
     site.campaigns[0].vessel.acousticTransceivers[0].delayIncludedInTWTT = False
-    assert PosfilterSite.from_metadata(site, "2025_A_1126", survey="S1").trigger_delay == 0.0
+    assert (
+        PosfilterSite.from_metadata(site, "2025_A_1126", survey="S1").trigger_delay
+        == 0.0
+    )
 
 
-NBR1 = Path("/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/cascadia-gorda/NBR1/metadata/site_metadata.json")
+NBR1 = Path(
+    "/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/cascadia-gorda/NBR1/metadata/site_metadata.json"
+)
 
 
 @pytest.mark.skipif(not NBR1.exists(), reason="NBR1 site metadata not mounted")
 def test_real_nbr1():
-    s = PosfilterSite.from_metadata(Site.from_json(str(NBR1)), "2025_A_1126", survey="2025_A_1126_NBR1_3")
+    s = PosfilterSite.from_metadata(
+        Site.from_json(str(NBR1)), "2025_A_1126", survey="2025_A_1126_NBR1_3"
+    )
     assert [t.pxp_id for t in s.transponders] == ["NBR1-1", "NBR1-2", "NBR1-3"]
     assert set(s.by_mt_id()) == {"IR5209", "IR5210", "IR5211"}
     assert json.dumps(s.atd_offset) == "[0.0, 0.00053, 0.92813]"

@@ -20,8 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // Default columns when the header names none, as in the Python parser.
@@ -52,8 +53,8 @@ type seabirdHeader struct {
 // (SoundSpeed, SEABIRDSEABIRD), every row at the header's cast time. Data
 // rows that are short, not numeric, flagged bad or above the surface are
 // skipped and counted.
-func ParseSeabird(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeSEABIRD)
+func ParseSeabird(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeSEABIRD)
 	f, err := os.Open(path)
 	if err != nil {
 		return res, err
@@ -67,7 +68,7 @@ func ParseSeabird(path string) (parsed.ParseResults, error) {
 		return res, fmt.Errorf("%s: %w", filepath.Base(path), err)
 	}
 	var (
-		rs  []earthscope.SoundSpeed
+		rs  []schema.SoundSpeed
 		bad int
 	)
 	for sc.Scan() {
@@ -86,7 +87,7 @@ func ParseSeabird(path string) (parsed.ParseResults, error) {
 			bad++
 			continue
 		}
-		rs = append(rs, earthscope.SoundSpeed{Time: h.castTime, Depth: d, Speed: s})
+		rs = append(rs, schema.SoundSpeed{Time: h.castTime, Depth: d, Speed: s})
 	}
 	if err := sc.Err(); err != nil {
 		return res, err
@@ -94,9 +95,9 @@ func ParseSeabird(path string) (parsed.ParseResults, error) {
 	slog.Debug("parsed SEABIRD", "file", filepath.Base(path), "rows", len(rs), "bad_lines", bad,
 		"cast_time", h.castTime.Format(time.RFC3339))
 	for i := range rs {
-		rs[i].LogSource = earthscope.SEABIRDSEABIRD
+		rs[i].LogSource = fileid.SEABIRDSEABIRD
 	}
-	parsed.Add(&res, rs...)
+	fileparse.AddAll(&res, rs)
 	return res, nil
 }
 

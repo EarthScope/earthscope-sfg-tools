@@ -13,19 +13,17 @@
 //	>US:2010,SN341391-001,TDR3,TYPE8290         unit identity
 //
 // Its log sources:
-//   - INTERROGATE: one transceiver_interrogations row per trigger.
-//   - RANGE_RESULT: one transceiver_ranges row per transponder of each BR
+//   - TCVRINTG: one transceiver_interrogations row per trigger.
+//   - TCVRRANGE: one transceiver_ranges row per transponder of each BR
 //     result. R is the two-way range in microseconds, the range DFOP00 logs
 //     for the same reply; R0 means no reply was detected.
-//   - TCVR_CONFIG (CS, PORT replies) and TCVR_INFO (US, FS, DIAG replies):
+//   - TCVRCONFIG (CS, PORT replies) and TCVRInfo (US, FS, DIAG replies):
 //     transceiver_settings rows, one per key.
 //
 // The transceiver's own unit ID (e.g. 2010) leads every reply.
 package tcvr00
 
 import (
-	"bufio"
-	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -34,18 +32,17 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/gpsa"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/rowutil"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/utils/gpsa"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/utils/rowutil"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // settingsLogSource is the log source of each settings reply type.
-var settingsLogSource = map[string]edid.LogSource{
-	"CS": earthscope.TCVR00Config, "PORT": earthscope.TCVR00Config,
-	"US": earthscope.TCVR00Info, "FS": earthscope.TCVR00Info, "DIAG": earthscope.TCVR00Info,
+var settingsLogSource = map[string]fileid.LogSource{
+	"CS": fileid.TCVR00Config, "PORT": fileid.TCVR00Config,
+	"US": fileid.TCVR00Info, "FS": fileid.TCVR00Info, "DIAG": fileid.TCVR00Info,
 }
 
 // tcvr00Message is one request or reply and the time of the packet carrying it.
@@ -65,10 +62,10 @@ type tcvr00Message struct {
 //     each BR result, timed by the trigger it answers. Results with no
 //     trigger before them, and targets that do not parse, are skipped and
 //     counted.
-//   - transceiver_settings rows (TCVR_CONFIG and TCVR_INFO): one per key of
+//   - transceiver_settings rows (TCVRCONFIG and TCVRInfo): one per key of
 //     each settings reply.
-func Parse(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeTCVR00)
+func Parse(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeTCVR00)
 	msgs, corrupt, err := readTCVR00File(path)
 	if err != nil {
 		return res, err
@@ -77,11 +74,11 @@ func Parse(path string) (parsed.ParseResults, error) {
 
 	irs, noTargets := interrogations(msgs)
 	for i := range irs {
-		irs[i].LogSource = earthscope.TCVR00Interrogate
+		irs[i].LogSource = fileid.TCVR00Interrogate
 	}
 	rgs, noTrigger, bad := ranges(msgs)
 	for i := range rgs {
-		rgs[i].LogSource = earthscope.TCVR00RangeResult
+		rgs[i].LogSource = fileid.TCVR00RangeResult
 	}
 	sets := settings(msgs)
 	slog.Debug("parsed TCVR00", "file", name, "messages", len(msgs), "corrupt_packets", corrupt,
@@ -89,9 +86,9 @@ func Parse(path string) (parsed.ParseResults, error) {
 		"ranges", len(rgs), "no_trigger", noTrigger, "bad_targets", bad,
 		"settings", len(sets))
 
-	parsed.Add(&res, irs...)
-	parsed.Add(&res, rgs...)
-	parsed.Add(&res, sets...)
+	fileparse.AddAll(&res, irs)
+	fileparse.AddAll(&res, rgs)
+	fileparse.AddAll(&res, sets)
 	return res, nil
 }
 
@@ -109,24 +106,16 @@ func readTCVR00File(path string) ([]tcvr00Message, int, error) {
 // dropped by the GPSA reader. Lines that are neither requests nor replies
 // (e.g. empty packets) are skipped.
 func readMessages(r io.Reader) (out []tcvr00Message, corrupt int, err error) {
-	g := gpsa.NewReader(r)
-	for {
-		p, err := g.Next()
-		if errors.Is(err, io.EOF) {
-			return out, g.Corrupt, nil
+	corrupt, err = gpsa.Lines(r, func(at time.Time, line string) {
+		if m, ok := parseMessage(strings.TrimSpace(strings.Trim(line, "\x00"))); ok {
+			m.at = at
+			out = append(out, m)
 		}
-		if err != nil {
-			return nil, 0, err
-		}
-		at := time.UnixMicro(int64(p.CommonTime)).UTC()
-		sc := bufio.NewScanner(strings.NewReader(string(p.Data)))
-		for sc.Scan() {
-			if m, ok := parseMessage(strings.TrimSpace(strings.Trim(sc.Text(), "\x00"))); ok {
-				m.at = at
-				out = append(out, m)
-			}
-		}
+	})
+	if err != nil {
+		return nil, 0, err
 	}
+	return out, corrupt, nil
 }
 
 // parseMessage splits "<CMD:body", "<CMD,body" or ">CMD:body" into its parts.
@@ -220,16 +209,16 @@ func tryFloat(v string) *float64 {
 // interrogations is one row per trigger (<TRG), carrying the targets of the
 // last <IR request and the settings of the last >IR and >IT replies, all
 // cleared by the next <IR. noTargets counts triggers with no known targets.
-func interrogations(msgs []tcvr00Message) (rs []earthscope.TransceiverInterrogations, noTargets int) {
+func interrogations(msgs []tcvr00Message) (rs []schema.TransceiverInterrogations, noTargets int) {
 	var (
-		cur      earthscope.TransceiverInterrogations
+		cur      schema.TransceiverInterrogations
 		targets  []string
 		settings []string
 	)
 	for _, m := range msgs {
 		switch {
 		case !m.reply && m.command == "IR":
-			cur, targets, settings = earthscope.TransceiverInterrogations{}, nil, nil
+			cur, targets, settings = schema.TransceiverInterrogations{}, nil, nil
 			for _, t := range strings.Split(m.body, ",") {
 				if t != "" {
 					targets = append(targets, t)
@@ -290,7 +279,7 @@ func interrogations(msgs []tcvr00Message) (rs []earthscope.TransceiverInterrogat
 // ranges is one row per transponder of each >BR result, timed by the <TRG
 // before it. noTrigger counts results with no trigger since the previous
 // result; bad counts target entries that do not parse.
-func ranges(msgs []tcvr00Message) (rs []earthscope.TransceiverRanges, noTrigger, bad int) {
+func ranges(msgs []tcvr00Message) (rs []schema.TransceiverRanges, noTrigger, bad int) {
 	var trigger *time.Time
 	for _, m := range msgs {
 		switch {
@@ -329,17 +318,17 @@ func ranges(msgs []tcvr00Message) (rs []earthscope.TransceiverRanges, noTrigger,
 }
 
 // rangeTarget parses one BR target, IR5209;R3464032[XC93,SNR25,DBV-20,TEL;NONE,DOP0.00].
-func rangeTarget(item string) (earthscope.TransceiverRanges, bool) {
+func rangeTarget(item string) (schema.TransceiverRanges, bool) {
 	addr, rest, _ := strings.Cut(item, ";")
 	open, closing := strings.IndexByte(rest, '['), strings.LastIndexByte(rest, ']')
 	if addr == "" || !strings.HasPrefix(rest, "R") || open < 0 || closing < open {
-		return earthscope.TransceiverRanges{}, false
+		return schema.TransceiverRanges{}, false
 	}
 	us, err := strconv.ParseInt(rest[1:open], 10, 64)
 	if err != nil || us < 0 {
-		return earthscope.TransceiverRanges{}, false
+		return schema.TransceiverRanges{}, false
 	}
-	r := earthscope.TransceiverRanges{MTID: addr, Detected: us != 0}
+	r := schema.TransceiverRanges{MTID: addr, Detected: us != 0}
 	if us != 0 {
 		s := float64(us) / 1e6
 		r.TravelTime = &s
@@ -367,7 +356,7 @@ func rangeTarget(item string) (earthscope.TransceiverRanges, bool) {
 
 // settings is one row per key of each settings reply, in the stream of the
 // reply type's log source.
-func settings(msgs []tcvr00Message) (rs []earthscope.TransceiverSettings) {
+func settings(msgs []tcvr00Message) (rs []schema.TransceiverSettings) {
 	for _, m := range msgs {
 		logSource, ok := settingsLogSource[m.command]
 		if !m.reply || !ok {
@@ -379,7 +368,7 @@ func settings(msgs []tcvr00Message) (rs []earthscope.TransceiverSettings) {
 			if k == "" {
 				continue
 			}
-			rs = append(rs, earthscope.TransceiverSettings{Row: schema.Row{LogSource: logSource}, Time: m.at, Unit: unit, Command: m.command, Key: k, Value: v})
+			rs = append(rs, schema.TransceiverSettings{Row: schema.Row{LogSource: logSource}, Time: m.at, Unit: unit, Command: m.command, Key: k, Value: v})
 		}
 	}
 	return rs

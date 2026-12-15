@@ -2,7 +2,7 @@
 
 ## File types → Level 0 tables → log sources
 
-Each raw file type, the Level 0 tables its parsers produce (`fileparse.Registry`), and the log sources that feed each table. A log source belongs to its file type, so the same name under two file types (e.g. `RANGEA` in NOV000 and QCPIN) is two nodes. Unparsed log sources are left out; see [fileparse/log_sources.md](fileparse/log_sources.md) for the full matrix.
+Each raw file type, the Level 0 tables its parser feeds (`registry.Tables`: the tables whose `Sources` name it), and the log sources that feed each table. A log source belongs to its file type, so the same name under two file types (e.g. `RANGEA` in NOV000 and QCPIN) is two nodes. Unparsed log sources are left out; see [fileparse/log_sources.md](fileparse/log_sources.md) for the full matrix.
 
 ```mermaid
 flowchart LR
@@ -36,6 +36,8 @@ flowchart LR
     %% File type -> table
     DFOP00 --> travel_times
     DFOP00 --> inspva
+    DFOP00 --> attitude_ahrs
+    DFOP00 --> gnss_antenna_positions
     DFOP00 --> gnssa_community_standard
     QCPIN --> travel_times
     QCPIN --> gnss_observations
@@ -70,16 +72,18 @@ flowchart LR
     gnss_observations --> QCPIN_RANGEA([QCPIN · RANGEA])
     attitude_ahrs --> AHRS00_AHRS([AHRS00 · AHRS])
     attitude_ahrs --> QCPIN_AHRS([QCPIN · AHRS])
+    attitude_ahrs --> DFOP00_AHRS([DFOP00 · AHRS])
     sound_speed --> CTD_CTD([CTD · CTD])
     sound_speed --> SEABIRD_SEABIRD([SEABIRD · SEABIRD])
     gnss_antenna_positions --> QCPIN_GNSSINS([QCPIN · GNSSINS])
     gnss_antenna_positions --> GNSS00_GNSSPSEUDO([GNSS00 · GNSSPSEUDO])
+    gnss_antenna_positions --> DFOP00_GNSSINS([DFOP00 · GNSSINS])
     gnss_satellites_in_view --> GNSS00_GSV([GNSS00 · GSV])
     gnss_dop --> GNSS00_GSA([GNSS00 · GSA])
     gnss_course_speed --> GNSS00_VTG([GNSS00 · VTG])
-    transceiver_interrogations --> TCVR00_INTERROGATE([TCVR00 · INTERROGATE])
-    transceiver_ranges --> TCVR00_RANGE_RESULT([TCVR00 · RANGE_RESULT])
-    transceiver_settings --> TCVR00_TCVR_CONFIG([TCVR00 · TCVR_CONFIG])
-    transceiver_settings --> TCVR00_TCVR_INFO([TCVR00 · TCVR_INFO])
+    transceiver_interrogations --> TCVR00_TCVRINTG([TCVR00 · TCVRINTG])
+    transceiver_ranges --> TCVR00_TCVRRANGE([TCVR00 · TCVRRANGE])
+    transceiver_settings --> TCVR00_TCVRCONFIG([TCVR00 · TCVRCONFIG])
+    transceiver_settings --> TCVR00_TCVRInfo([TCVR00 · TCVRInfo])
     gnssa_community_standard --> DFOP00_INTG_RPLY([DFOP00 · INTG-RPLY])
 ```

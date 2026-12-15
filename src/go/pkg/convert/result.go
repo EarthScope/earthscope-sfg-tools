@@ -8,25 +8,34 @@ import (
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
-// ErrUsage is matched (errors.Is) by an error that states a run wrongly: a
-// missing, inapplicable or invalid flag. ExitCode maps it to ExitUsage.
+// ErrUsage marks an error as a usage error: ExitCode maps it to ExitUsage.
 var ErrUsage = errors.New("usage")
 
-// usageError is a usage error whose text is Err's.
-type usageError struct{ Err error }
+// A UsageError is a run stated wrongly: a missing, inapplicable or invalid
+// flag or selection, found before any output is written. It is an ErrUsage;
+// its text is Err's.
+type UsageError struct{ Err error }
 
-func (e *usageError) Error() string   { return e.Err.Error() }
-func (e *usageError) Unwrap() []error { return []error{e.Err, ErrUsage} }
+func (e *UsageError) Error() string   { return e.Err.Error() }
+func (e *UsageError) Unwrap() []error { return []error{e.Err, ErrUsage} }
 
-// ResultSchema is the version of the Result document. Fields are only ever
-// added; a reader of version 1 keeps working.
-const ResultSchema = 1
+// ResultSchema is the version of the Result JSON. 2: command is the whole
+// command line, status and exit_code replace ok, elapsed_ms is new. 3: job
+// (the resolved Job) replaces source, sink, scope and selection; inferred is
+// new.
+const ResultSchema = 3
 
-// Exit codes of a run.
+// The values of Result.Status, one per exit code.
+const (
+	StatusOK      = "ok"
+	StatusFailed  = "failed"
+	StatusUsage   = "usage"
+	StatusPartial = "partial"
+)
+
 const (
 	ExitOK      = 0
 	ExitFatal   = 1
@@ -34,46 +43,38 @@ const (
 	ExitPartial = 3
 )
 
-// Result is the machine-readable record of one run: what was asked for,
-// then what was read, written and went wrong.
+// Result is the record of one run, the --result JSON.
 type Result struct {
-	Schema    int        `json:"schema"`
-	Command   string     `json:"command"`
-	OK        bool       `json:"ok"`
-	Source    *Endpoint  `json:"source,omitempty"`
-	Sink      *Endpoint  `json:"sink,omitempty"`
-	Scope     string     `json:"scope,omitempty"`
-	Selection *Selection `json:"selection,omitempty"`
-	Inputs    []Input    `json:"inputs"`
-	Streams   []Stream   `json:"streams"`
-	Outputs   []Output   `json:"outputs"`
-	Errors    []Error    `json:"errors"`
+	Schema int `json:"schema"`
+	// Command is the run as a long-form shell command line.
+	Command string `json:"command"`
+	// Status, ExitCode and ElapsedMS are set by Finish.
+	Status    string `json:"status"`
+	ExitCode  int    `json:"exit_code"`
+	ElapsedMS int64  `json:"elapsed_ms"`
+	// Job is the resolved Job that ran, the document sfg run -f takes; nil
+	// when the run was refused before a Job was made.
+	Job any `json:"job,omitempty"`
+	// Inferred lists the values the verb filled in that were not given.
+	Inferred []Inferred `json:"inferred"`
+	Inputs   []Input    `json:"inputs"`
+	Streams  []Stream   `json:"streams"`
+	Outputs  []Output   `json:"outputs"`
+	Errors   []Error    `json:"errors"`
+	// QC holds the full QC report of each RINEX file checked, in order.
+	QC []any `json:"qc,omitempty"`
 
-	// Batches written, and batches that failed (to read or to write); Run
-	// counts them and ExitCode uses them.
 	succeeded, failed int
 }
 
-// Endpoint is a resolved source or sink.
-type Endpoint struct {
-	Kind        string   `json:"kind"`
-	URI         string   `json:"uri"`
-	URIs        []string `json:"uris,omitempty"` // every source URI, when more than one was given
-	Catalog     string   `json:"catalog,omitempty"`
-	Tables      []string `json:"tables,omitempty"`
-	Types       []string `json:"types,omitempty"`
-	TableFormat string   `json:"table_format,omitempty"`
+// Inferred is one value a verb filled in for a flag not given, and where it
+// took it from. --strict refuses them.
+type Inferred struct {
+	Flag  string `json:"flag"`
+	Value string `json:"value"`
+	From  string `json:"from"`
 }
 
-// Selection is the resolved row selection.
-type Selection struct {
-	LogSource string   `json:"log_source,omitempty"`
-	Start     string   `json:"start,omitempty"`
-	End       string   `json:"end,omitempty"`
-	Columns   []string `json:"columns,omitempty"`
-}
-
-// Input is one file a source read.
 type Input struct {
 	Path   string `json:"path"`
 	Type   string `json:"type"`
@@ -81,7 +82,6 @@ type Input struct {
 	Error  string `json:"error,omitempty"`
 }
 
-// Stream is one stream's rows that passed from source to sink.
 type Stream struct {
 	EDID  string    `json:"edid"`
 	Table string    `json:"table"`
@@ -90,7 +90,6 @@ type Stream struct {
 	End   time.Time `json:"end"`
 }
 
-// Output is one thing a sink wrote.
 type Output struct {
 	Kind  string `json:"kind"`
 	Path  string `json:"path,omitempty"`
@@ -99,28 +98,37 @@ type Output struct {
 	Bytes int64  `json:"bytes,omitempty"`
 }
 
-// Error is one failure: the stage it happened in (usage, source, read,
-// parse, write, sink), what it happened to, and the message.
 type Error struct {
 	Stage   string `json:"stage"`
 	Subject string `json:"subject,omitempty"`
 	Message string `json:"message"`
 }
 
-// UsageResult is the result of a run rejected before it started.
-func UsageResult(err error) *Result {
-	res := &Result{Schema: ResultSchema, Command: "convert",
-		Inputs: []Input{}, Streams: []Stream{}, Outputs: []Output{}, Errors: []Error{}}
-	res.AddError("usage", "", err)
-	return res
+// NewResult is an empty Result: its lists are empty, not null, in JSON.
+func NewResult() *Result {
+	return &Result{
+		Schema:   ResultSchema,
+		Inferred: []Inferred{},
+		Inputs:   []Input{},
+		Streams:  []Stream{},
+		Outputs:  []Output{},
+		Errors:   []Error{},
+	}
 }
 
-// AddError records a failure at stage on subject.
+// Finish records how the run ended: the exit code of ExitCode(r, err), the
+// status of that code and the time the run took. It returns the exit code.
+func (r *Result) Finish(err error, elapsed time.Duration) int {
+	r.ExitCode = ExitCode(r, err)
+	r.Status = map[int]string{ExitOK: StatusOK, ExitFatal: StatusFailed, ExitUsage: StatusUsage, ExitPartial: StatusPartial}[r.ExitCode]
+	r.ElapsedMS = elapsed.Milliseconds()
+	return r.ExitCode
+}
+
 func (r *Result) AddError(stage, subject string, err error) {
 	r.Errors = append(r.Errors, Error{Stage: stage, Subject: subject, Message: err.Error()})
 }
 
-// ExitCode is the exit code of a run that returned res and err.
 func ExitCode(res *Result, err error) int {
 	switch {
 	case errors.Is(err, ErrUsage):
@@ -129,32 +137,17 @@ func ExitCode(res *Result, err error) int {
 		return ExitUsage
 	case err != nil:
 		return ExitFatal
-	case res == nil || res.OK:
+	case res == nil || len(res.Errors) == 0:
 		return ExitOK
 	case len(res.Outputs) == 0 && slices.ContainsFunc(res.Errors, func(e Error) bool { return e.Stage == "sink" }):
-		// The sink failed to finish and nothing was written.
 		return ExitFatal
-	case res.succeeded > 0:
-		// Some batches failed, others were written.
+	case res.succeeded > 0 || slices.ContainsFunc(res.Inputs, func(in Input) bool { return in.Status == "ok" }):
 		return ExitPartial
 	default:
 		return ExitFatal
 	}
 }
 
-func scopeString(s edid.Scope) string {
-	out := s.Network
-	for _, p := range []string{s.Station, s.Campaign} {
-		if p != "" {
-			out += "/" + p
-		}
-	}
-	return out
-}
-
-// streamTally counts the rows of each stream as batches pass by, with each
-// stream's first and last time. It counts nothing when the rows lack
-// stream_edid or the table's time column (a --columns selection).
 type streamTally struct {
 	table      string
 	edid, time int
@@ -162,7 +155,6 @@ type streamTally struct {
 }
 
 func newStreamTally(ref schema.TableRef, sc *arrow.Schema) *streamTally {
-	def := ref.Def
 	t := &streamTally{table: ref.String(), edid: -1, time: -1, byEDID: map[string]*Stream{}}
 	if sc == nil {
 		return t
@@ -170,7 +162,7 @@ func newStreamTally(ref schema.TableRef, sc *arrow.Schema) *streamTally {
 	if idx := sc.FieldIndices(schema.StreamEDID); len(idx) == 1 {
 		t.edid = idx[0]
 	}
-	if idx := sc.FieldIndices(def.TimeColumn); len(idx) == 1 {
+	if idx := sc.FieldIndices(ref.Def.TimeColumn); len(idx) == 1 {
 		if _, ok := sc.Field(idx[0]).Type.(*arrow.TimestampType); ok {
 			t.time = idx[0]
 		}
@@ -178,7 +170,6 @@ func newStreamTally(ref schema.TableRef, sc *arrow.Schema) *streamTally {
 	return t
 }
 
-// addTable counts the rows of tbl.
 func (t *streamTally) addTable(tbl arrow.Table) {
 	if t.edid < 0 || t.time < 0 {
 		return
@@ -195,7 +186,10 @@ func (t *streamTally) add(rec arrow.RecordBatch) {
 	if !ok {
 		return
 	}
-	times := rec.Column(t.time).(*array.Timestamp)
+	times, ok := rec.Column(t.time).(*array.Timestamp)
+	if !ok {
+		return
+	}
 	toTime, err := rec.Schema().Field(t.time).Type.(*arrow.TimestampType).GetToTimeFunc()
 	if err != nil {
 		return
@@ -226,13 +220,14 @@ func (t *streamTally) streams() []Stream {
 		out = append(out, *s)
 	}
 	slices.SortFunc(out, func(a, b Stream) int {
-		if a.EDID < b.EDID {
+		switch {
+		case a.EDID < b.EDID:
 			return -1
-		}
-		if a.EDID > b.EDID {
+		case a.EDID > b.EDID:
 			return 1
+		default:
+			return 0
 		}
-		return 0
 	})
 	return out
 }

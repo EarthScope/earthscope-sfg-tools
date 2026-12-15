@@ -227,7 +227,7 @@ check speed_kmh 0 - - - -
 check speed_knots 0 - - - -
 # gnssa_l0.transceiver_interrogations
 time time
-sources TCVR00.INTERROGATE
+sources TCVR00.TCVRINTG
 1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
 2 time timestamptz true SV3 packet time of the trigger (TRG) request, UTC
 3 unit string false Transceiver unit ID from its replies, e.g. 2010
@@ -245,7 +245,7 @@ check event 0 - - - -
 check rx_window 0 - - - -
 # gnssa_l0.transceiver_ranges
 time time
-sources TCVR00.RANGE_RESULT
+sources TCVR00.TCVRRANGE
 1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
 2 time timestamptz true SV3 packet time of the trigger (TRG) the result answers, UTC
 3 reply_time timestamptz true SV3 packet time of the result (BR), UTC
@@ -269,7 +269,7 @@ check event 0 - - - -
 check sequence 0 - - - -
 # gnssa_l0.transceiver_settings
 time time
-sources TCVR00.TCVR_CONFIG TCVR00.TCVR_INFO
+sources TCVR00.TCVRCONFIG TCVR00.TCVRInfo
 1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
 2 time timestamptz true SV3 packet time of the reply, UTC
 3 unit string false Transceiver unit ID, e.g. 2010
@@ -277,11 +277,11 @@ sources TCVR00.TCVR_CONFIG TCVR00.TCVR_INFO
 5 key string true Setting name, e.g. TAT
 6 value string true Setting value as logged, e.g. 640; empty for a bare flag
 spec 1000 stream_edid 1 identity
-prop comment=Transceiver configuration and identity as it reported them (TCVR00): one row per key of each reply. Log source TCVR_CONFIG holds the CS (settings, including TAT) and PORT replies; TCVR_INFO holds US (unit), FS (firmware) and DIAG (diagnostics).
+prop comment=Transceiver configuration and identity as it reported them (TCVR00): one row per key of each reply. Log source TCVRCONFIG holds the CS (settings, including TAT) and PORT replies; TCVRInfo holds US (unit), FS (firmware) and DIAG (diagnostics).
 # gnssa_l0.gnssa_community_standard
 time T_transmit
 sources DFOP00.INTG-RPLY
-1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product.input when derived
+1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product[.file_type.log_source] when derived
 2 MT_ID string true ID of mirror transponder
 3 TravelTime double true Corrected travel time [s] (raw range - TAT - trigger delay)
 4 T_transmit timestamptz true Transmission time, UTC
@@ -333,8 +333,8 @@ check roll0 -180 180 - - -
 check roll1 -180 180 - - -
 # gnssa_l1.gnss_antenna_positions_ppp
 time time
-sources 
-1 stream_edid string true Derived stream EDID, network.station.campaign.product.input
+sources PRIDE
+1 stream_edid string true Product stream EDID, network.station.campaign.PRIDE[.file_type.log_source of its source stream]
 2 time timestamptz true Epoch, UTC
 3 ant_x double true Antenna ECEF position X [m]
 4 ant_y double true Antenna ECEF position Y [m]
@@ -345,9 +345,9 @@ sources
 9 q int false GPS fix quality; null for PPP rows
 10 number_of_satellites int true Number of satellites used in the solution
 11 pdop double true Position dilution of precision
-12 wrms double true Weighted RMS of position residuals [m]
+12 wrms double false Weighted RMS of the epoch's phase residuals from the PRIDE res file [mm]; null without a res file
 spec 1000 stream_edid 1 identity
-prop comment=Antenna positions from PRIDE PPP-AR kinematic solutions of Level 0 GNSS observations; lat/lon/height converted to ECEF at build. Input is the gnss_observations stream, e.g. NOV000.RANGEA.
+prop comment=Antenna positions from PRIDE PPP-AR kinematic solutions (kin files) of Level 0 GNSS observations, ECEF as PRIDE writes them, with each epoch's phase-residual WRMS from the matching res file.
 check ant_sigx 0 - - - -
 check ant_sigy 0 - - - -
 check ant_sigz 0 - - - -
@@ -355,10 +355,57 @@ check number_of_satellites 0 - - - -
 check pdop 0 - - - -
 check q 0 9 - - -
 check wrms 0 - - - -
+# gnssa_l1.rinex_qc
+time time
+sources RINEXQC
+1 stream_edid string true Product stream EDID, network.station.campaign.RINEXQC[.file_type.log_source of its source stream]
+2 time timestamptz true First epoch of the RINEX file, GPS time; every row of the file has it
+3 file_name string true RINEX file name as checked, without directory
+4 program string false Program that made the file (header PGM / RUN BY / DATE); null when absent
+5 run_by string false Agency or person that made the file (header PGM / RUN BY / DATE); null when absent
+6 created string false File creation date as written in the header (PGM / RUN BY / DATE); null when absent
+7 satellite string true Satellite, RINEX 3 style, e.g. G05
+8 mp1_rms double false L1 code multipath (code-minus-carrier) RMS [m]; null when not computable
+9 mp2_rms double false L2 code multipath (code-minus-carrier) RMS [m]; null when not computable
+10 mp_obs int true Observations in the multipath statistics
+11 snr_l1_mean double false L1 signal-to-noise ratio mean [dB-Hz]; null when no L1 SNR
+12 snr_l1_std double false L1 signal-to-noise ratio standard deviation [dB-Hz]
+13 snr_l1_min double false L1 signal-to-noise ratio minimum [dB-Hz]
+14 snr_l1_max double false L1 signal-to-noise ratio maximum [dB-Hz]
+15 snr_l1_obs int true L1 signal-to-noise ratio observations
+16 snr_l2_mean double false L2 signal-to-noise ratio mean [dB-Hz]; null when no L2 SNR
+17 snr_l2_std double false L2 signal-to-noise ratio standard deviation [dB-Hz]
+18 snr_l2_min double false L2 signal-to-noise ratio minimum [dB-Hz]
+19 snr_l2_max double false L2 signal-to-noise ratio maximum [dB-Hz]
+20 snr_l2_obs int true L2 signal-to-noise ratio observations
+21 snr_l5_mean double false L5 signal-to-noise ratio mean [dB-Hz]; null when no L5 SNR
+22 snr_l5_std double false L5 signal-to-noise ratio standard deviation [dB-Hz]
+23 snr_l5_min double false L5 signal-to-noise ratio minimum [dB-Hz]
+24 snr_l5_max double false L5 signal-to-noise ratio maximum [dB-Hz]
+25 snr_l5_obs int true L5 signal-to-noise ratio observations
+26 gaps int true Data gaps longer than the gap threshold (default 10 min)
+27 gap_total_s double true Summed duration of those gaps [s]
+28 gap_max_s double false Longest of those gaps [s]; null when none
+spec 1000 stream_edid 1 identity
+sort [3] asc nulls-first
+sort [7] asc nulls-first
+prop comment=Per-satellite quality check of RINEX observation files (teqc-style: code multipath, signal-to-noise by band, data gaps), one row per file and satellite, with the file's name and the program and agency that made it.
+check gap_max_s 0 - - - -
+check gap_total_s 0 - - - -
+check gaps 0 - - - -
+check mp1_rms 0 - - - -
+check mp2_rms 0 - - - -
+check mp_obs 0 - - - -
+check snr_l1_obs 0 - - - -
+check snr_l1_std 0 - - - -
+check snr_l2_obs 0 - - - -
+check snr_l2_std 0 - - - -
+check snr_l5_obs 0 - - - -
+check snr_l5_std 0 - - - -
 # gnssa_l2.gnssa_garpos
 time ST
 sources 
-1 stream_edid string true Derived stream EDID, network.station.campaign.product.input
+1 stream_edid string true Product stream EDID, network.station.campaign.product[.file_type.log_source of its source stream]
 2 SET string true Name of observation subset, e.g. S01
 3 LN string true Name of survey line, e.g. L01
 4 MT string true ID of mirror transponder (must match the site-parameter file)
@@ -393,7 +440,7 @@ check roll1 -180 180 - - -
 # gnssa_l2.gnssa_community_standard
 time T_transmit
 sources DFOP00.INTG-RPLY
-1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product.input when derived
+1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product[.file_type.log_source] when derived
 2 MT_ID string true ID of mirror transponder
 3 TravelTime double true Corrected travel time [s] (raw range - TAT - trigger delay)
 4 T_transmit timestamptz true Transmission time, UTC

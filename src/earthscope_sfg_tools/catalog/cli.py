@@ -24,16 +24,22 @@ from .site import PosfilterSite
 
 
 def _export_posfilter(args: argparse.Namespace) -> int:
-    reader = Level0Reader(open_catalog(args.warehouse, type=args.catalog, region=args.region))
+    reader = Level0Reader(
+        open_catalog(args.warehouse, type=args.catalog, region=args.region)
+    )
     site_meta = Site.from_json(str(args.site_metadata))
     scope = Scope(args.network, args.station, args.campaign)
     out = Path(args.out)
-    solver = SolverOptions(gps_sigma_limit=args.gps_sigma_limit) if args.solver else None
+    solver = (
+        SolverOptions(gps_sigma_limit=args.gps_sigma_limit) if args.solver else None
+    )
 
     if args.survey or args.start or args.end:
         runs = [(args.survey, out)]
     else:
-        campaign = next((c for c in site_meta.campaigns if c.name == args.campaign), None)
+        campaign = next(
+            (c for c in site_meta.campaigns if c.name == args.campaign), None
+        )
         if campaign is None or not campaign.surveys:
             sys.exit(f"campaign {args.campaign} has no surveys; give --start/--end")
         runs = [(sv.id, out / sv.id) for sv in campaign.surveys]
@@ -56,20 +62,34 @@ def _export_posfilter(args: argparse.Namespace) -> int:
         print(
             f"{survey or 'window'}: {out_dir}  pings={s.pings} replies={s.replies} "
             f"inspva={s.inspva_good}/{s.inspva_rows} gps={s.gps_rows} "
-            f"delays={s.internal_delays}" + (f"  warnings={len(s.warnings)}" if s.warnings else "")
+            f"delays={s.internal_delays}"
+            + (f"  warnings={len(s.warnings)}" if s.warnings else "")
         )
     return 1 if failed else 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="sfg-catalog", description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(
+        prog="sfg-catalog", description=__doc__.split("\n\n")[0]
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p = sub.add_parser("export-posfilter", help="export GNATSS posfilter inputs and config")
-    p.add_argument("--warehouse", required=True, help="warehouse directory (sql) or s3:// URI (glue)")
+    p = sub.add_parser(
+        "export-posfilter", help="export GNATSS posfilter inputs and config"
+    )
+    p.add_argument(
+        "--warehouse",
+        required=True,
+        help="warehouse directory (sql) or s3:// URI (glue)",
+    )
     p.add_argument("--catalog", default="sql", choices=["sql", "glue"])
     p.add_argument("--region", help="AWS region for --catalog glue")
-    p.add_argument("--site-metadata", required=True, type=Path, help="EarthScope site_metadata.json")
+    p.add_argument(
+        "--site-metadata",
+        required=True,
+        type=Path,
+        help="EarthScope site_metadata.json",
+    )
     p.add_argument("--network", required=True)
     p.add_argument("--station", required=True)
     p.add_argument("--campaign", required=True)
@@ -84,8 +104,14 @@ def main(argv: list[str] | None = None) -> int:
         "--position-sigmas", choices=["logged", "insstdev"],
         help="antenna sigmas: as logged, or the INS position sigmas (default insstdev for DFOP00, else logged)",
     )  # fmt: skip
-    p.add_argument("--no-sound-speed", action="store_true", help="skip the sound speed profile")
-    p.add_argument("--solver", action="store_true", help="add a GNATSS solver section (array position)")
+    p.add_argument(
+        "--no-sound-speed", action="store_true", help="skip the sound speed profile"
+    )
+    p.add_argument(
+        "--solver",
+        action="store_true",
+        help="add a GNATSS solver section (array position)",
+    )
     p.add_argument(
         "--gps-sigma-limit", type=float, default=SolverOptions.gps_sigma_limit,
         help="solver: max antenna 3D sigma [m] (default %(default)s)",
@@ -95,7 +121,10 @@ def main(argv: list[str] | None = None) -> int:
     p.set_defaults(func=_export_posfilter)
 
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO if args.verbose else logging.WARNING, format="%(levelname)s %(message)s")
+    logging.basicConfig(
+        level=logging.INFO if args.verbose else logging.WARNING,
+        format="%(levelname)s %(message)s",
+    )
     return args.func(args)
 
 

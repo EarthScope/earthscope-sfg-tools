@@ -1,233 +1,211 @@
 package main
 
 import (
-	"context"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"io"
-	"log/slog"
 	"os"
-	"time"
+	"slices"
+	"strings"
 
-	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/spf13/cobra"
-	"github.com/spf13/pflag"
-	gnssrinex "gitlab.com/earthscope/gnsstools/codecs/rinex"
 
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/convert"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/rinex"
 )
 
 var rinexCmd = &cobra.Command{
-	Use:   "rinex [files...]",
-	Short: "Write daily RINEX observation files from raw NovAtel files or an Iceberg catalog",
-	Long: "Reads the gnss_observations of one stream and writes one RINEX observation file per day to --out, named by RINEX 3 convention. " +
-		"--source raw (the default) decodes the raw files given as arguments, all of one --type (NOV000, NOV770 or QCPIN); " +
-		"--source iceberg reads the Level 0 gnss_observations table of the --catalog/--warehouse catalog for --scope. " +
-		"Epochs from all files are merged, ordered and de-duplicated by time, cycle slips are flagged from the receiver lock times, then epochs are optionally decimated (slips on dropped epochs carry to the next kept one). " +
-		"Logs with no time fix (status UNKNOWN or GPS week 0) are dropped. " +
-		"A RINEX file is one antenna's stream: when the files or the scope hold several (NOV770: RANGECMPB, RANGECMP5B, and _1 for the second antenna) " +
-		"pick one with --type and --log-source, or the command exits 2 naming the streams found and writes nothing.\n\n" +
-		"Exit codes: 0 ok, 1 fatal, 2 usage (including several streams), 3 partial (some files failed).",
+	Use:   "rinex",
+	Short: "Write and quality-check RINEX observation files",
+}
+
+var rinexExportCmd = &cobra.Command{
+	Use:   "export (--catalog CAT --database DB --scope NET/STA/CAMP | FILE...) --out-dir DIR",
+	Short: "Write daily RINEX observation files from a catalog or from raw NovAtel files",
+	Long: "Read the gnss_observations of one stream and write one RINEX observation file per day in --out-dir, " +
+		"named [<file-prefix>_]<RINEX 3 name>; --hatanaka and --gzip compress each (.crx, .rnx.gz, .crx.gz).\n\n" +
+		"From raw files: the files given as arguments, all of one file type (NOV000, NOV770 or QCPIN), told by " +
+		"their names or by --log-source; --settings is required, and --scope (optional) only names the rows. " +
+		"From a catalog: the Level 0 gnss_observations table of --catalog and --database for the full --scope, " +
+		"optionally within --start/--end or one --day (GPS time); without --settings the marker name is the " +
+		"station. " + catalogHelp + "\n\n" +
+		"Epochs are merged, ordered and de-duplicated by time, cycle slips are flagged from the receiver lock " +
+		"times, then epochs are optionally decimated with --modulo-ms (slips on dropped epochs carry to the " +
+		"next kept one). Logs with no time fix (status UNKNOWN or GPS week 0) are dropped. A RINEX file is one " +
+		"antenna's stream: when the files or the scope hold several (NOV770: RANGECMPB, RANGECMP5B, and _1 for " +
+		"the second antenna) pick one with --log-source FILE_TYPE.NAME, or the command exits 2 naming the " +
+		"streams found and writes nothing.\n\n" +
+		"--qc quality-checks each RINEX file written, before it is compressed, and writes its outputs in --out-dir " +
+		"too. " + qcHelp + " --qc catalog writes into --qc-database of --qc-catalog (default: the source catalog).\n\n" + exitCodes,
 	Args:         cobra.ArbitraryArgs,
-	RunE:         runRINEX,
+	RunE:         reported(resolveRINEXExport),
 	SilenceUsage: true,
 }
 
-// rinexRun is what a RINEX command asks for.
-type rinexRun struct {
-	source       string
-	files        []string // raw
-	fileType     string
-	logSource    string // the name within fileType
-	scope        edid.Scope
-	scopeGiven   bool
-	catalog      string // iceberg
-	warehouse    string
-	prefix       string
-	settingsPath string
-	modulo       int64
-	out          string
-	day          string // iceberg: one GPS day
+var rinexQCCmd = &cobra.Command{
+	Use:   "qc [--output report|table|catalog,...] FILE...",
+	Short: "Quality-check RINEX observation files: full reports, rinex_qc rows, or both",
+	Long: "Quality-check each RINEX observation file and write what --output asks for (default: report). " + qcHelp + "\n\n" +
+		"Reports go beside their RINEX files, or in --out-dir; the table file goes in --out-dir, or with --stdout " +
+		"to standard output as one Arrow IPC stream (--result must then name a file). table and catalog need " +
+		"--scope and --log-source, and catalog --catalog and --database. " + catalogHelp + " A file that fails is " +
+		"reported and the rest are still checked. Nothing is printed on standard output but the stream; the " +
+		"Result (--result) holds every full report under qc.\n\n" + exitCodes,
+	Args:         cobra.MinimumNArgs(1),
+	RunE:         reported(resolveRINEXQC),
+	SilenceUsage: true,
 }
 
 func init() {
-	f := rinexCmd.Flags()
-	addRINEXFlags(f, "")
-	f.String("source", "raw", "where the observations come from: raw (the files given as arguments) or iceberg (a catalog)")
-	f.String("type", "", "file type of the stream: NOV000, NOV770 or QCPIN (raw: required)")
-	f.String("scope", "", "NET/STA/CAMP of the stream (iceberg: required; raw: names the rows, default none; NET[/STA[/CAMP]] needs the full scope with --log-source)")
+	f := rinexExportCmd.Flags()
+	catalogFlags(f)
+	f.String("scope", "", "NET/STA/CAMP of the stream (a catalog: required; raw files: names the rows)")
+	f.String("log-source", "", "the stream to write, FILE_TYPE.NAME, e.g. NOV770.RANGECMP5B_1 (default: the only one found)")
+	f.String("settings", "", "rinex.Settings JSON file for the header: required for raw files; from a catalog the marker defaults to the station")
+	f.Int64("modulo-ms", 0, "decimation interval in milliseconds, e.g. 1000 for 1 Hz, 15000 for 15 s; 0 keeps every epoch")
+	f.String("out-dir", "", "directory the RINEX files go in, created if needed")
+	f.String("file-prefix", "", "put before every output file's name, joined with '_' (letters, digits, '.' and '-')")
+	f.Bool("hatanaka", false, "Hatanaka-compress each RINEX file (.crx)")
+	f.BoolP("gzip", "z", false, "gzip each RINEX file (.rnx.gz, or .crx.gz with --hatanaka)")
+	f.StringSlice("qc", nil, "quality-check each RINEX file written: --qc=report (also a bare --qc), table, catalog or both, comma-separated")
+	f.Lookup("qc").NoOptDefVal = "report"
+	f.String("qc-catalog", "", "with --qc catalog: the catalog whose rinex_qc table gets the rows (default: the source --catalog, else the default catalog)")
+	f.String("qc-database", "", "with --qc catalog: its Level 1 database, by the name it has there")
+	qcFlags(f)
+	windowFlags(f)
+
+	f = rinexQCCmd.Flags()
+	f.StringSlice("output", nil, "what to write: report (the default), table, catalog or both, comma-separated")
+	catalogFlags(f)
+	f.String("scope", "", "NET/STA/CAMP of the stream the RINEX was written from (table, catalog)")
+	f.String("log-source", "", "the stream the RINEX was written from, FILE_TYPE.NAME, e.g. NOV770.RANGECMP5B (table, catalog)")
+	f.String("out-dir", "", "directory for the reports (default: beside each RINEX file) and the table file, created if needed")
+	f.Bool("stdout", false, "write the rinex_qc table as an Arrow IPC stream on standard output instead of a file")
+	f.String("file-prefix", "", "put before every output file's name, joined with '_' (letters, digits, '.' and '-')")
+	qcFlags(f)
+	rinexCmd.AddCommand(rinexExportCmd, rinexQCCmd)
 	rootCmd.AddCommand(rinexCmd)
 }
 
-// addRINEXFlags adds the flags sfg rinex and sfg level0 rinex share.
-func addRINEXFlags(f *pflag.FlagSet, defaultCatalog string) {
-	f.String("log-source", "", "log source of --type to write, e.g. RANGEA, RANGECMP5B, RANGECMP5B_1 (default: the only one found)")
-	f.String("settings", "", "rinex.Settings JSON file for the header: required for --source raw; for --source iceberg the marker defaults to the station")
-	f.Int64("modulo", 0, "decimation interval in milliseconds, e.g. 1000 for 1 Hz, 15000 for 15 s; 0 keeps every epoch")
-	f.String("out", ".", "output directory")
-	f.String("day", "", "iceberg: only this GPS day, YYYY-MM-DD (00:00-24:00 GPST)")
-	f.String("catalog", defaultCatalog, "iceberg: catalog: local, glue, or a catalog of the iceberg-go configuration")
-	f.String("warehouse", "", "iceberg: warehouse: the directory for --catalog local (required then), the S3 prefix for glue, else overrides the catalog's")
-	f.String("database-prefix", "", "iceberg: prefix of the catalog's database names, e.g. dev_ for dev_gnssa_l0 (default none)")
-}
-
-func runRINEX(cmd *cobra.Command, files []string) error {
+func resolveRINEXExport(cmd *cobra.Command, paths []string) (Job, []convert.Inferred, error) {
 	f := cmd.Flags()
-	r := rinexRun{files: files}
-	r.source, _ = f.GetString("source")
-	r.fileType, _ = f.GetString("type")
-	scope, _ := f.GetString("scope")
-	if scope != "" {
-		var err error
-		if r.scope, err = ParseScope(scope); err != nil {
-			return err
+	get := text(f)
+	j := Job{APIVersion: apiVersion}
+	var inferred []convert.Inferred
+	if err := required(f, "out-dir"); err != nil {
+		return j, nil, err
+	}
+	if err := splitCatalog(f); err != nil {
+		return j, nil, err
+	}
+	fromCatalog := f.Changed("catalog") || f.Changed("database")
+	if fromCatalog == (len(paths) > 0) {
+		return j, nil, usagef("give raw files to read, or --catalog and --database to read a catalog (one of the two)")
+	}
+	j.Select.Scope = get("scope")
+	if fromCatalog {
+		if !f.Changed("scope") {
+			return j, nil, usagef("reading a catalog needs --scope NET/STA/CAMP")
 		}
-		r.scopeGiven = true
-	}
-	readRINEXFlags(f, &r)
-	return r.run(cmd.Context())
-}
-
-func readRINEXFlags(f *pflag.FlagSet, r *rinexRun) {
-	r.logSource, _ = f.GetString("log-source")
-	r.settingsPath, _ = f.GetString("settings")
-	r.modulo, _ = f.GetInt64("modulo")
-	r.out, _ = f.GetString("out")
-	r.day, _ = f.GetString("day")
-	r.catalog, _ = f.GetString("catalog")
-	r.warehouse, _ = f.GetString("warehouse")
-	r.prefix, _ = f.GetString("database-prefix")
-}
-
-// run checks the request, connects a Reader to a RINEX Writer with
-// convert.Run and reports. A Writer conflict (several streams) is a usage
-// error; otherwise the exit code is convert.ExitCode's.
-func (r rinexRun) run(ctx context.Context) error {
-	rdr, sel, err := r.reader(ctx)
-	if err != nil {
-		return err
-	}
-	if cl, ok := rdr.(io.Closer); ok {
-		defer cl.Close()
-	}
-	settings, err := r.settings()
-	if err != nil {
-		return err
-	}
-	w := rinex.NewWriter(r.out, settings, r.modulo)
-	res, err := convert.Run(ctx, rdr, w, sel)
-	if res == nil {
-		return err // the Writer refused a table: a usage error
-	}
-	if conflict := w.Conflict(); errors.Is(conflict, rinex.ErrMultipleStreams) {
-		return &usageError{Err: fmt.Errorf("%w: choose one with --type and --log-source", conflict)}
-	}
-	for _, e := range res.Errors {
-		slog.Error(e.Message, "stage", e.Stage, "subject", e.Subject)
-	}
-	for _, o := range res.Outputs {
-		slog.Info("wrote RINEX", "file", o.Path, "epochs", o.Rows)
-	}
-	if code := convert.ExitCode(res, err); code != convert.ExitOK {
-		return exitError{code}
-	}
-	return nil
-}
-
-// reader checks the request and makes the Reader and Selection of its source.
-func (r rinexRun) reader(ctx context.Context) (storage.Reader, storage.Selection, error) {
-	usage := func(format string, args ...any) (storage.Reader, storage.Selection, error) {
-		return nil, storage.Selection{}, &usageError{Err: fmt.Errorf(format, args...)}
-	}
-	if r.modulo < 0 {
-		return usage("--modulo %d: want 0 or more", r.modulo)
-	}
-	sel := storage.Selection{Scope: r.scope, Tables: append([]schema.TableRef(nil), earthscope.L0GNSSObs)}
-	if r.logSource != "" {
-		if r.fileType == "" {
-			return usage("--log-source %s needs --type", r.logSource)
-		}
-		ls := edid.LogSource{FileType: r.fileType, Name: r.logSource}
-		if err := CheckLogSource(ls, earthscope.L0GNSSObs); err != nil {
-			return nil, sel, err
-		}
-		sel.LogSources = []edid.LogSource{ls}
-	} else if r.fileType != "" && r.source == "iceberg" {
-		sel.LogSources = []edid.LogSource{{FileType: r.fileType}}
-	}
-	switch r.source {
-	case "raw":
-		if r.fileType == "" {
-			return usage("--source raw needs --type")
-		}
-		if len(r.files) == 0 {
-			return usage("--source raw needs the raw files as arguments")
-		}
-		if r.settingsPath == "" {
-			return usage("--source raw needs --settings")
-		}
-		if !r.scopeGiven {
-			// The raw rows are stamped with a scope that RINEX never shows.
-			sel.Scope = edid.Scope{Network: "rinex", Station: "rinex", Campaign: "rinex"}
-		} else if r.scope.Campaign == "" {
-			return usage("--scope: --source raw wants NET/STA/CAMP")
-		}
-		rdr, err := newRawReader(r.files, []string{r.fileType}, 0, 0, true)
+		cat, err := catalogBlock(get, "catalog", "database", &inferred)
 		if err != nil {
-			return usage("%w", err)
+			return j, nil, err
 		}
-		return rdr, sel, nil
-	case "iceberg":
-		if len(r.files) > 0 {
-			return usage("--source iceberg takes no file arguments")
+		j.Source = Source{Kind: KindIceberg, Catalog: cat}
+	} else {
+		j.Source = Source{Kind: KindRaw, Paths: paths}
+		if !f.Changed("scope") {
+			j.Select.Scope = noScope.Network + "/" + noScope.Station + "/" + noScope.Campaign
+			inferred = append(inferred, convert.Inferred{Flag: "--scope", Value: j.Select.Scope, From: "a placeholder: RINEX from raw files never shows the scope"})
 		}
-		if !r.scopeGiven {
-			return usage("--source iceberg needs --scope")
-		}
-		if r.day != "" {
-			day, err := time.Parse(time.DateOnly, r.day)
-			if err != nil {
-				return usage("--day: %w", err)
-			}
-			sel.Window = &storage.Window{Min: arrow.Timestamp(day.UnixMicro()),
-				Max: arrow.Timestamp(day.AddDate(0, 0, 1).UnixMicro() - 1)}
-		}
-		cfg, err := iceberg.ParseConfig(r.catalog, r.warehouse)
-		if err != nil {
-			return usage("--catalog: %w", err)
-		}
-		cfg = cfg.WithDatabasePrefix(r.prefix)
-		if _, err := sel.Filter(earthscope.L0GNSSObs.Def); err != nil {
-			return usage("%w", err)
-		}
-		rdr, err := openIcebergReader(ctx, cfg, sel.Tables)
-		return rdr, sel, err
-	default:
-		return usage("--source %q: want raw or iceberg", r.source)
 	}
+	if v := get("log-source"); v != "" {
+		j.Select.LogSources = []string{v}
+	}
+	var err error
+	if j.Select.Window, err = readWindow(f); err != nil {
+		return j, nil, err
+	}
+	rs := &RinexSink{Settings: get("settings"), Compression: "none"}
+	rs.ModuloMS, _ = f.GetInt64("modulo-ms")
+	hatanaka, _ := f.GetBool("hatanaka")
+	gz, _ := f.GetBool("gzip")
+	switch {
+	case hatanaka && gz:
+		rs.Compression = "crx.gz"
+	case hatanaka:
+		rs.Compression = "crx"
+	case gz:
+		rs.Compression = "gz"
+	}
+	j.Sink = Sink{Kind: KindRINEX, Dir: get("out-dir"), Prefix: get("file-prefix"), Rinex: rs}
+
+	given, _ := f.GetStringSlice("qc")
+	if len(given) == 0 {
+		if f.Changed("qc-catalog") || f.Changed("qc-database") {
+			return j, nil, usagef("--qc-catalog and --qc-database name where --qc=catalog writes: ask for it, or leave them out")
+		}
+		return j, inferred, nil
+	}
+	// A bare --qc is report, so "--qc table" leaves "table" among the files.
+	for _, p := range paths {
+		if _, statErr := os.Stat(p); statErr != nil && slices.Contains([]string{"report", "table", "catalog", "both"}, strings.Split(p, ",")[0]) {
+			return j, nil, usagef("--qc %s: join the value with '=', --qc=%s (a bare --qc is --qc=report)", p, p)
+		}
+	}
+	outputs, err := qcOutputs(given)
+	if err != nil {
+		return j, nil, err
+	}
+	rs.QC = &QCSink{Output: outputs, ReportFormat: get("report-format"), TableFormat: get("table-format")}
+	switch {
+	case slices.Contains(outputs, "catalog"):
+		// The source catalog is where the rows go unless --qc-catalog names another.
+		if !f.Changed("qc-catalog") && fromCatalog {
+			_ = f.Set("qc-catalog", j.Source.Catalog.Name)
+			inferred = append(inferred, convert.Inferred{Flag: "--qc-catalog", Value: j.Source.Catalog.Name, From: "--catalog"})
+		}
+		if rs.QC.Catalog, err = catalogBlock(get, "qc-catalog", "qc-database", &inferred); err != nil {
+			return j, nil, err
+		}
+	case f.Changed("qc-catalog") || f.Changed("qc-database"):
+		return j, nil, usagef("--qc-catalog and --qc-database name where --qc=catalog writes: ask for it, or leave them out")
+	}
+	return j, inferred, nil
 }
 
-// settings reads the --settings file over the rinex.Settings defaults; with
-// none the marker name is the scope's station.
-func (r rinexRun) settings() (*gnssrinex.Settings, error) {
-	settings := gnssrinex.NewSettings()
-	settings.MarkerName = r.scope.Station
-	if r.settingsPath == "" {
-		return settings, nil
+func resolveRINEXQC(cmd *cobra.Command, paths []string) (Job, []convert.Inferred, error) {
+	f := cmd.Flags()
+	get := text(f)
+	j := Job{APIVersion: apiVersion, Source: Source{Kind: KindRINEX, Paths: paths}}
+	var inferred []convert.Inferred
+	given, _ := f.GetStringSlice("output")
+	if len(given) == 0 {
+		given = []string{"report"}
 	}
-	b, err := os.ReadFile(r.settingsPath)
+	outputs, err := qcOutputs(given)
 	if err != nil {
-		return nil, err
+		return j, nil, err
 	}
-	if err := json.Unmarshal(b, settings); err != nil {
-		return nil, fmt.Errorf("parsing %s: %w", r.settingsPath, err)
+	if err := splitCatalog(f); err != nil {
+		return j, nil, err
 	}
-	return settings, nil
+	qc := &QCSink{Output: outputs, ReportFormat: get("report-format"), TableFormat: get("table-format"), LogSource: get("log-source")}
+	switch {
+	case slices.Contains(outputs, "catalog"):
+		if qc.Catalog, err = catalogBlock(get, "catalog", "database", &inferred); err != nil {
+			return j, nil, err
+		}
+	case f.Changed("catalog") || f.Changed("database"):
+		return j, nil, usagef("--catalog and --database name where --output catalog writes: ask for it, or leave them out")
+	}
+	j.Select.Scope = get("scope")
+	j.Sink = Sink{Kind: KindQC, Dir: get("out-dir"), Prefix: get("file-prefix"), QC: qc}
+	if stdout, _ := f.GetBool("stdout"); stdout {
+		if j.Sink.Dir != "" && !slices.Contains(outputs, "report") {
+			return j, nil, usagef("--stdout writes the rinex_qc table to standard output: --out-dir is for the reports")
+		}
+		// Reports still go beside their files.
+		if j.Sink.Dir != "" {
+			return j, nil, usagef("--stdout and --out-dir: give one (with --stdout the reports go beside their RINEX files)")
+		}
+		j.Sink.Dir = "-"
+	}
+	return j, inferred, nil
 }

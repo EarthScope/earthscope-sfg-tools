@@ -17,22 +17,17 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 	"gitlab.com/earthscope/gnsstools/geodata/gnssiceberg"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/novatel"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 )
 
-var Pattern = "*NOV770.raw"
-
-// The NovAtel binary log types NOV770 files carry; both produce GNSSObs.
-const (
-	logRANGECMPB  = "RANGECMPB"  // message ID 140
-	logRANGECMP5B = "RANGECMP5B" // message ID 2537
-)
-
-// logTypes are the log types of the NovAtel message IDs GNSSObs reads.
-var logTypes = map[uint16]string{140: logRANGECMPB, 2537: logRANGECMP5B}
+// logTypes are the NovAtel binary log types NOV770 files carry, by message
+// ID; both produce GNSSObs.
+var logTypes = map[uint16]fileid.LogType{
+	140:  fileid.LogRANGECMPB,  // RANGECMPB
+	2537: fileid.LogRANGECMP5B, // RANGECMP5B
+}
 
 // timeStatusUnknown is the NovAtel time status UNKNOWN: no time fix, week 0.
 const timeStatusUnknown uint8 = 20
@@ -43,35 +38,35 @@ const readerSize = 64 << 10
 
 // Parse parses the RANGECMPB and RANGECMP5B logs of the NOV770 file at path
 // into GNSSObs rows, in one pass. Each log type and antenna gets its own log
-// source (edid.AntennaLogName), and so its own stream EDID: one of
-// earthscope.NOV770RANGECMPB, NOV770RANGECMPB_1, NOV770RANGECMP5B and
+// source (fileid.AntennaLogName), and so its own stream EDID: one of
+// fileid.NOV770RANGECMPB, NOV770RANGECMPB_1, NOV770RANGECMP5B and
 // NOV770RANGECMP5B_1. Messages whose time status is UNKNOWN or whose week is
 // 0 (no time fix), or whose epoch time fails gnssiceberg.ValidateEpoch, are
 // skipped.
-func Parse(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeNOV770)
-	bySource, err := Epochs(path)
+func Parse(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeNOV770)
+	bySource, err := epochs(path)
 	if err != nil {
 		return res, err
 	}
 	for _, name := range slices.Sorted(maps.Keys(bySource)) {
-		src := edid.LogSource{FileType: earthscope.FileTypeNOV770, Name: name}
-		parsed.Add(&res, novatel.ObsRows(src, bySource[name])...)
+		src := fileid.LogSource{FileType: fileid.FileTypeNOV770, LogType: name}
+		fileparse.AddAll(&res, novatel.ObsRows(src, bySource[name]))
 	}
 	return res, nil
 }
 
-// Epochs decodes the RANGECMPB and RANGECMP5B epochs of the NOV770 file
-// at path, by log source name (edid.AntennaLogName: log type and antenna),
+// epochs decodes the RANGECMPB and RANGECMP5B epochs of the NOV770 file
+// at path, by log type (fileid.AntennaLogName: log type and antenna),
 // skipping the messages Parse describes.
-func Epochs(path string) (map[string][]observation.Epoch, error) {
+func epochs(path string) (map[fileid.LogType][]observation.Epoch, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
 
-	bySource := map[string][]observation.Epoch{}
+	bySource := map[fileid.LogType][]observation.Epoch{}
 	failed, skipped, badTime := 0, 0, 0
 	r := bufio.NewReaderSize(f, readerSize)
 	for {
@@ -108,7 +103,7 @@ func Epochs(path string) (map[string][]observation.Epoch, error) {
 			slog.Debug("bad NovAtel epoch time", "file", filepath.Base(path), "id", msg.MessageID, "error", err)
 			continue
 		}
-		src := edid.AntennaLogName(logType, msg.MeasurementSource())
+		src := fileid.AntennaLogName(logType, msg.MeasurementSource())
 		bySource[src] = append(bySource[src], epoch)
 	}
 

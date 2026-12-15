@@ -230,3 +230,8 @@ CLAUDE.md
 _build/
 !src/go/build/
 src/go/build/sfg_darwin_arm64
+
+# Wheel build staging and local ingest run output
+src/go/build/wheel/
+ingest-*/
+src/go/sfg

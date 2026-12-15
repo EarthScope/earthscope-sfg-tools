@@ -19,8 +19,10 @@ import (
 
 // prepare orders epochs by time, keeps the first epoch of each time, flags
 // cycle slips (see flagSlips), and when moduloMillis > 0 decimates them (see
-// decimate). Epochs must come from one receiver antenna, e.g. one log source.
-// It reorders epochs in place and sets flags on their observations.
+// decimate), in that order: decimation carries a dropped epoch's slip to the
+// next kept one, so slips must be flagged first. Epochs must come from one
+// receiver antenna, e.g. one log source. It reorders epochs in place and
+// sets flags on their observations.
 func prepare(epochs []observation.Epoch, moduloMillis int64) []observation.Epoch {
 	epochs = dedupe(epochs)
 	flagSlips(epochs)
@@ -85,9 +87,9 @@ func (r *sliceReader) NextEpoch() (observation.Epoch, error) {
 	return r.epochs[r.next-1], nil
 }
 
-// byDay splits time-ordered epochs by the calendar day of their time, in day
+// ByDay splits time-ordered epochs by the calendar day of their time, in day
 // order; each day's epochs keep their order.
-func byDay(epochs []observation.Epoch) [][]observation.Epoch {
+func ByDay(epochs []observation.Epoch) [][]observation.Epoch {
 	days := map[time.Time][]observation.Epoch{}
 	for _, e := range epochs {
 		y, m, d := e.Time.Date()
@@ -102,13 +104,13 @@ func byDay(epochs []observation.Epoch) [][]observation.Epoch {
 	return out
 }
 
-// fileName is the RINEX 3 long name of a daily observation file of epochs
+// FileName is the RINEX 3 long name of a daily observation file of epochs
 // (time-ordered, at least one): <marker>00USA_R_<yyyydddhhmm>_01D_<interval>_<system>O.rnx,
 // with the interval estimated from the epochs and the system from
 // settings.RinexSystem (M when unset). The start is the first epoch's, so
 // files for the same day from different subsets of its raw files get
 // different names.
-func fileName(settings *gnssrinex.Settings, epochs []observation.Epoch) string {
+func FileName(settings *gnssrinex.Settings, epochs []observation.Epoch) string {
 	t := epochs[0].Time
 	sys := "M"
 	if settings.RinexSystem != "" {
@@ -152,49 +154,59 @@ func interval(epochs []observation.Epoch) string {
 	}
 }
 
-// writeFile writes one day's time-ordered epochs (at least one) to dir as a
-// RINEX observation file named by fileName and returns its path. settings
-// supplies the header. The file is written under a temporary name and
-// renamed into place, so a failed write leaves no partial file and an
-// existing file of that name is replaced only by a complete one.
-func writeFile(dir string, settings *gnssrinex.Settings, epochs []observation.Epoch) (string, error) {
+// WriteRinex writes epochs, of one receiver antenna (one stream), to one
+// RINEX observation file at path, with settings as its header, and creates
+// path's directory if needed. The epochs are first ordered by time with one
+// kept per time, flagged for cycle slips from their lock times (the NovAtel
+// decoders set no slip flags), and, when settings.Interval > 0, decimated to
+// it (seconds, rounded to the millisecond). The file is written under a
+// temporary name and renamed into place, so a failed write leaves nothing
+// partial. It reorders epochs in place and sets flags on their
+// observations. No epochs is an error.
+//
+// For daily files named by RINEX 3 convention, split time-ordered epochs
+// with ByDay and name each day's file with FileName.
+func WriteRinex(path string, settings *gnssrinex.Settings, epochs []observation.Epoch) (err error) {
+	if settings == nil {
+		return fmt.Errorf("writing %s: no RINEX settings", path)
+	}
+	epochs = prepare(epochs, int64(math.Round(settings.Interval*1000)))
 	if len(epochs) == 0 {
-		return "", fmt.Errorf("no epochs to write")
+		return fmt.Errorf("writing %s: no epochs", path)
 	}
-	path := filepath.Join(dir, fileName(settings, epochs))
-	f, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
-		return "", err
+		return err
 	}
-	tmp := f.Name()
-	fail := func(err error) (string, error) {
-		f.Close()
-		os.Remove(tmp)
-		return "", fmt.Errorf("writing %s: %w", path, err)
-	}
+	defer func() {
+		if err != nil {
+			f.Close()
+			os.Remove(f.Name())
+			err = fmt.Errorf("writing %s: %w", path, err)
+		}
+	}()
 	w := bufio.NewWriter(f)
 	ow := gnssrinex.NewObsWriter(w, settings)
 	for _, e := range epochs {
 		if _, err := ow.Write(e); err != nil {
-			return fail(err)
+			return err
 		}
 	}
 	if err := ow.Flush(); err != nil {
-		return fail(err)
+		return err
 	}
 	if err := w.Flush(); err != nil {
-		return fail(err)
+		return err
 	}
-	if err := f.Chmod(0o644); err != nil {
-		return fail(err)
+	if err := f.Chmod(0o644); err != nil { // CreateTemp makes it private
+		return err
 	}
 	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return "", fmt.Errorf("writing %s: %w", path, err)
+		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
-		os.Remove(tmp)
-		return "", err
-	}
-	return path, nil
+	return os.Rename(f.Name(), path)
 }

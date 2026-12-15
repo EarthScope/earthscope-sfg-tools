@@ -12,9 +12,10 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/gpsa"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/utils/gpsa"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // ahrs00Stats summarises a parse.
@@ -50,9 +51,9 @@ func ptr(v float64) *float64 { return &v }
 
 // parseAHRS00 reads an AHRS00.bin stream. Each XSENS message takes the time of
 // the GPSA packet holding its first byte.
-func parseAHRS00(r io.Reader) ([]earthscope.AttitudeAHRS, ahrs00Stats, error) {
+func parseAHRS00(r io.Reader) ([]schema.AttitudeAHRS, ahrs00Stats, error) {
 	var (
-		out     []earthscope.AttitudeAHRS
+		out     []schema.AttitudeAHRS
 		stats   ahrs00Stats
 		dec     xsensDecoder
 		starts  []packetStart // packets whose bytes are still buffered
@@ -93,8 +94,8 @@ func parseAHRS00(r io.Reader) ([]earthscope.AttitudeAHRS, ahrs00Stats, error) {
 
 // toAttitude is the attitude_ahrs row of XSENS message m, timed by its GPSA
 // packet p. Measurements the message did not carry are nil.
-func toAttitude(p gpsa.Packet, m xsensMTData2) earthscope.AttitudeAHRS {
-	a := earthscope.AttitudeAHRS{
+func toAttitude(p gpsa.Packet, m xsensMTData2) schema.AttitudeAHRS {
+	a := schema.AttitudeAHRS{
 		Time:           time.UnixMicro(int64(p.CommonTime)).UTC(),
 		TimeInstrument: float64(p.InstrumentTime) / 1e6,
 	}
@@ -110,7 +111,7 @@ func toAttitude(p gpsa.Packet, m xsensMTData2) earthscope.AttitudeAHRS {
 	return a
 }
 
-func readAHRS00File(path string) ([]earthscope.AttitudeAHRS, ahrs00Stats, error) {
+func readAHRS00File(path string) ([]schema.AttitudeAHRS, ahrs00Stats, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, ahrs00Stats{}, err
@@ -125,8 +126,8 @@ func readAHRS00File(path string) ([]earthscope.AttitudeAHRS, ahrs00Stats, error)
 
 // Parse parses the AHRS00.bin file at path into attitude_ahrs rows
 // (AttitudeAHRS, AHRS00AHRS).
-func Parse(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeAHRS00)
+func Parse(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeAHRS00)
 	rs, stats, err := readAHRS00File(path)
 	if err != nil {
 		return res, err
@@ -134,9 +135,9 @@ func Parse(path string) (parsed.ParseResults, error) {
 	slog.Debug("parsed AHRS00", "file", filepath.Base(path), "rows", len(rs),
 		"packets", stats.Packets, "corrupt_packets", stats.CorruptPackets, "bad_messages", stats.BadMessages)
 	for i := range rs {
-		rs[i].LogSource = earthscope.AHRS00AHRS
+		rs[i].LogSource = fileid.AHRS00AHRS
 	}
-	parsed.Add(&res, rs...)
+	fileparse.AddAll(&res, rs)
 	return res, nil
 }
 

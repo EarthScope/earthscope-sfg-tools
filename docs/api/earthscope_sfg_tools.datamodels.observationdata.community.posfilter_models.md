@@ -12,31 +12,31 @@ Column names follow the gnatss constants convention:
 
 ## class `IMUPositionDataFrame`
 
-_No docstring._
+Combined IMU + GNSS position/velocity/attitude solution (community schema).
 
 **Fields**
 
 | Name | Type | Description |
 |---|---|---|
-| `time` | `<pandera.common.AnnotationInfo object at 0x7ff6a5b56030>` |  |
-| `azimuth` | `<pandera.common.AnnotationInfo object at 0x7ff6a5bc7bc0>` |  |
-| `pitch` | `<pandera.common.AnnotationInfo object at 0x7ff6a5bc7ef0>` |  |
-| `roll` | `<pandera.common.AnnotationInfo object at 0x7ff6a5b12a80>` |  |
-| `latitude` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a277d0>` |  |
-| `longitude` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27860>` |  |
-| `height` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27890>` |  |
-| `latitude_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a241a0>` |  |
-| `longitude_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27920>` |  |
-| `height_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a278f0>` |  |
-| `northVelocity` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a278c0>` |  |
-| `eastVelocity` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27950>` |  |
-| `upVelocity` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27980>` |  |
-| `northVelocity_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a279b0>` |  |
-| `eastVelocity_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a279e0>` |  |
-| `upVelocity_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27a10>` |  |
-| `roll_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27a40>` |  |
-| `pitch_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27a70>` |  |
-| `azimuth_std` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27aa0>` |  |
+| `time` | `<pandera.common.AnnotationInfo object at 0x16b28d810>` |  |
+| `azimuth` | `<pandera.common.AnnotationInfo object at 0x16b28d770>` |  |
+| `pitch` | `<pandera.common.AnnotationInfo object at 0x16b28d8b0>` |  |
+| `roll` | `<pandera.common.AnnotationInfo object at 0x16b28d950>` |  |
+| `latitude` | `<pandera.common.AnnotationInfo object at 0x16b28d9f0>` |  |
+| `longitude` | `<pandera.common.AnnotationInfo object at 0x16b28da90>` |  |
+| `height` | `<pandera.common.AnnotationInfo object at 0x16b28db30>` |  |
+| `latitude_std` | `<pandera.common.AnnotationInfo object at 0x16b28dbd0>` |  |
+| `longitude_std` | `<pandera.common.AnnotationInfo object at 0x16b28dc70>` |  |
+| `height_std` | `<pandera.common.AnnotationInfo object at 0x16b28dd10>` |  |
+| `northVelocity` | `<pandera.common.AnnotationInfo object at 0x16b28ddb0>` |  |
+| `eastVelocity` | `<pandera.common.AnnotationInfo object at 0x16b28de50>` |  |
+| `upVelocity` | `<pandera.common.AnnotationInfo object at 0x16b28def0>` |  |
+| `northVelocity_std` | `<pandera.common.AnnotationInfo object at 0x16b28df90>` |  |
+| `eastVelocity_std` | `<pandera.common.AnnotationInfo object at 0x16b28e030>` |  |
+| `upVelocity_std` | `<pandera.common.AnnotationInfo object at 0x16b28e0d0>` |  |
+| `roll_std` | `<pandera.common.AnnotationInfo object at 0x16b28e170>` |  |
+| `pitch_std` | `<pandera.common.AnnotationInfo object at 0x16b28e210>` |  |
+| `azimuth_std` | `<pandera.common.AnnotationInfo object at 0x16b28e2b0>` |  |
 
 ## class `INSPVAASchema`
 
@@ -49,18 +49,18 @@ Specification: https://docs.novatel.com/OEM7/Content/SPAN_Logs/INSPVA.htm
 
 | Name | Type | Description |
 |---|---|---|
-| `week` | `<pandera.common.AnnotationInfo object at 0x7ff6a6aa90d0>` |  |
-| `seconds` | `<pandera.common.AnnotationInfo object at 0x7ff6a5b80b90>` |  |
-| `lat` | `<pandera.common.AnnotationInfo object at 0x7ff6a7dd9400>` |  |
-| `lon` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a27c80>` |  |
-| `alt` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2dfa0>` |  |
-| `north` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e030>` |  |
-| `east` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e060>` |  |
-| `up` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2d970>` |  |
-| `roll` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e0f0>` |  |
-| `pitch` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e0c0>` |  |
-| `heading` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e090>` |  |
-| `time` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e120>` |  |
+| `week` | `<pandera.common.AnnotationInfo object at 0x16b28eb70>` |  |
+| `seconds` | `<pandera.common.AnnotationInfo object at 0x16b28ec10>` |  |
+| `lat` | `<pandera.common.AnnotationInfo object at 0x16b28ecb0>` |  |
+| `lon` | `<pandera.common.AnnotationInfo object at 0x16b28ed50>` |  |
+| `alt` | `<pandera.common.AnnotationInfo object at 0x16b28edf0>` |  |
+| `north` | `<pandera.common.AnnotationInfo object at 0x16b28ee90>` |  |
+| `east` | `<pandera.common.AnnotationInfo object at 0x16b28ef30>` |  |
+| `up` | `<pandera.common.AnnotationInfo object at 0x16b28efd0>` |  |
+| `roll` | `<pandera.common.AnnotationInfo object at 0x16b28f070>` |  |
+| `pitch` | `<pandera.common.AnnotationInfo object at 0x16b28f110>` |  |
+| `heading` | `<pandera.common.AnnotationInfo object at 0x16b28f1b0>` |  |
+| `time` | `<pandera.common.AnnotationInfo object at 0x16b28f250>` |  |
 
 ## class `INSSTDEVSchema`
 
@@ -73,17 +73,17 @@ Specification: https://docs.novatel.com/OEM7/Content/SPAN_Logs/INSSTDEV.htm
 
 | Name | Type | Description |
 |---|---|---|
-| `week` | `<pandera.common.AnnotationInfo object at 0x7ff6a6dccce0>` |  |
-| `seconds` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e540>` |  |
-| `lat_sig` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e150>` |  |
-| `lon_sig` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a2e510>` |  |
-| `alt_sig` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19160>` |  |
-| `north_sig` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a191f0>` |  |
-| `east_sig` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19220>` |  |
-| `up_sig` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a18a40>` |  |
-| `cov_rr` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a192b0>` |  |
-| `cov_pp` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19280>` |  |
-| `cov_hh` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19250>` |  |
-| `ext_sol_stat` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a192e0>` |  |
-| `time_since_update` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19310>` |  |
-| `time` | `<pandera.common.AnnotationInfo object at 0x7ff6a5a19340>` |  |
+| `week` | `<pandera.common.AnnotationInfo object at 0x16b28fa70>` |  |
+| `seconds` | `<pandera.common.AnnotationInfo object at 0x16b28fb10>` |  |
+| `lat_sig` | `<pandera.common.AnnotationInfo object at 0x16b28fbb0>` |  |
+| `lon_sig` | `<pandera.common.AnnotationInfo object at 0x16b28fc50>` |  |
+| `alt_sig` | `<pandera.common.AnnotationInfo object at 0x16b28fcf0>` |  |
+| `north_sig` | `<pandera.common.AnnotationInfo object at 0x16b28fd90>` |  |
+| `east_sig` | `<pandera.common.AnnotationInfo object at 0x16b28fe30>` |  |
+| `up_sig` | `<pandera.common.AnnotationInfo object at 0x16b28fed0>` |  |
+| `cov_rr` | `<pandera.common.AnnotationInfo object at 0x16b28ff70>` |  |
+| `cov_pp` | `<pandera.common.AnnotationInfo object at 0x16b2e4050>` |  |
+| `cov_hh` | `<pandera.common.AnnotationInfo object at 0x16b2e40f0>` |  |
+| `ext_sol_stat` | `<pandera.common.AnnotationInfo object at 0x16b2e4190>` |  |
+| `time_since_update` | `<pandera.common.AnnotationInfo object at 0x16b2e4230>` |  |
+| `time` | `<pandera.common.AnnotationInfo object at 0x16b2e42d0>` |  |

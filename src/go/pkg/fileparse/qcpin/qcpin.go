@@ -1,6 +1,6 @@
 // Package qcpin parses Sonardyne QC PIN files (*.pin, from the qc/ tarballs):
 // one ping's SV3 interrogation event and its range events, as one JSON
-// object. The events are the ones DFOP00 logs (see internal/sv3), so a QCPIN
+// object. The events are the ones DFOP00 logs (see utils/sv3), so a QCPIN
 // file duplicates a ping already in that campaign's DFOP00 files.
 //
 // Besides travel times, attitude and antenna positions, each event's
@@ -16,15 +16,15 @@ import (
 	novatelascii "gitlab.com/earthscope/gnsstools/codecs/novatel/novatel_ascii"
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/internal/sv3"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/novatel"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/utils/sv3"
 )
 
 // QCPIN's NOV_RANGE blocks are log type RANGEA (as in NOV000), the log
 // source of their GNSSObs rows. The events' rows use the shared log sources
-// earthscope.LogINTGRPLY, LogAHRS and LogGNSSINS.
+// fileid.LogINTGRPLY, LogAHRS and LogGNSSINS.
 
 // Parse parses the events of the QCPIN file at path, read once, into:
 //
@@ -38,39 +38,17 @@ import (
 //     epoch per distinct log. Logs with no time fix (time status UNKNOWN, or
 //     week 0), or whose epoch time fails gnssiceberg.ValidateEpoch, are
 //     skipped.
-func Parse(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeQCPIN)
+func Parse(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeQCPIN)
 	events, err := readEvents(path)
 	if err != nil {
 		return res, err
 	}
-	twtt := sv3.TravelTimes(events)
-	for i := range twtt {
-		twtt[i].LogSource = earthscope.QCPININTGRPLY
-	}
-	att := sv3.Attitudes(events)
-	for i := range att {
-		att[i].LogSource = earthscope.QCPINAHRS
-	}
-	pos := sv3.AntennaPositions(events)
-	for i := range pos {
-		pos[i].LogSource = earthscope.QCPINGNSSINS
-	}
-	parsed.Add(&res, twtt...)
-	parsed.Add(&res, att...)
-	parsed.Add(&res, pos...)
-	parsed.Add(&res, novatel.ObsRows(earthscope.QCPINRANGEA, rangeEpochs(path, events))...)
+	fileparse.AddAll(&res, sv3.TravelTimes(events, fileid.QCPININTGRPLY))
+	fileparse.AddAll(&res, sv3.Attitudes(events, fileid.QCPINAHRS))
+	fileparse.AddAll(&res, sv3.AntennaPositions(events, fileid.QCPINGNSSINS))
+	fileparse.AddAll(&res, novatel.ObsRows(fileid.QCPINRANGEA, rangeEpochs(path, events)))
 	return res, nil
-}
-
-// Epochs decodes the RANGEA epochs of the QC PIN file at path, for writing
-// RINEX, skipping the logs Parse describes.
-func Epochs(path string) ([]observation.Epoch, error) {
-	events, err := readEvents(path)
-	if err != nil {
-		return nil, err
-	}
-	return rangeEpochs(path, events), nil
 }
 
 // rangeEpochs decodes the RANGEA logs of events, from the QC PIN file at

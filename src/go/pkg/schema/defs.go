@@ -1,5 +1,18 @@
-// Package schema declares the table, database and catalog definition types:
-// the generic, data-only description of what exists. It does no catalog I/O.
+// Package schema declares the SFG tables and the types they are made of.
+//
+// The definition types (defs.go, schema.go, define.go, build.go): TableDef,
+// DatabaseDef, CatalogDef and TableRef; Define, which reads a table's row
+// struct into a TableDef; and Table.Build, the one Arrow builder, which
+// stamps stream_edid from each row's fileid.LogSource.
+//
+// The tables (tables.go, observations.go): for each, a row struct (the
+// table's columns, in order) and its definition, XTable = Define[X](...).
+// The parsers fill the structs, and XTable.Build turns them into Arrow.
+// gnss_observations is gnsstools' table (DefineExternal); its builder
+// flattens each epoch into one row per satellite and signal.
+//
+// A table definition carries no level or catalog: package earthscope lists
+// the definitions in its databases.
 package schema
 
 import (
@@ -118,7 +131,7 @@ func (c CatalogDef) Find(name string) (TableRef, error) {
 // just those tables, as given (the definitions in refs, not the catalog's).
 // Databases holding none are left out, as are refs to databases the
 // catalog lacks. It lets a caller build or load part of a catalog, e.g.
-// earthscope.SFG.Only(earthscope.GNSSA_L0.Ref(earthscope.GNSSObs)).
+// earthscope.SFG.Only(earthscope.GNSSA_L0.Ref(schema.GNSSObs)).
 func (c CatalogDef) Only(refs ...TableRef) CatalogDef {
 	out := CatalogDef{Name: c.Name, Doc: c.Doc}
 	for _, d := range c.Databases {

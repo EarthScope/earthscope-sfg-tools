@@ -13,7 +13,7 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/iceberg-go"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 )
 
 // DefaultStreamDoc is the doc of the stream_edid column unless StreamDoc
@@ -21,18 +21,18 @@ import (
 const DefaultStreamDoc = "Stream EDID, network.station.campaign.file_type.log_source"
 
 // Row is embedded in every table struct. Parsers set LogSource, and the
-// builder stamps the stream_edid column as edid.Stream(scope, LogSource).
-type Row struct{ LogSource edid.LogSource }
+// builder stamps the stream_edid column as fileid.NewStream(scope, LogSource).
+type Row struct{ LogSource fileid.LogSource }
 
 // Source is the row's log source.
-func (r Row) Source() edid.LogSource { return r.LogSource }
+func (r Row) Source() fileid.LogSource { return r.LogSource }
 
 // Table is a table definition together with its row type R, from Define or
 // DefineExternal. Build turns rows of R into Arrow tables of the definition.
 type Table[R any] struct {
 	def   TableDef
-	plan  *plan                                                 // nil for DefineExternal
-	build func(rows []R, scope edid.Scope) (arrow.Table, error) // DefineExternal's builder
+	plan  *plan                                                   // nil for DefineExternal
+	build func(rows []R, scope fileid.Scope) (arrow.Table, error) // DefineExternal's builder
 }
 
 // Def is the table's definition.
@@ -45,7 +45,7 @@ type Option func(*TableDef)
 func Time(column string) Option { return func(d *TableDef) { d.TimeColumn = column } }
 
 // Sources sets TableDef.Sources.
-func Sources(srcs ...edid.LogSource) Option { return func(d *TableDef) { d.Sources = srcs } }
+func Sources(srcs ...fileid.LogSource) Option { return func(d *TableDef) { d.Sources = srcs } }
 
 // PartitionBy sets TableDef.PartitionBy.
 func PartitionBy(keys ...PartitionKey) Option { return func(d *TableDef) { d.PartitionBy = keys } }
@@ -129,14 +129,14 @@ func Define[R any](name, doc string, opts ...Option) Table[R] {
 			panic(fmt.Sprintf("schema.Define(%s): field %s: time column %q is not a required time.Time field", name, f.name, def.TimeColumn))
 		}
 	}
-	return Table[R]{def: def, plan: p}
+	return withRowType(Table[R]{def: def, plan: p})
 }
 
 // DefineExternal declares the table name whose definition ext supplies
 // (TableDef.External) and whose rows build turns into Arrow tables. R must
 // embed Row; its other fields are not read.
 func DefineExternal[R any](name, doc string, ext *External,
-	build func(rows []R, scope edid.Scope) (arrow.Table, error), opts ...Option) Table[R] {
+	build func(rows []R, scope fileid.Scope) (arrow.Table, error), opts ...Option) Table[R] {
 	if _, err := rowIndex(reflect.TypeFor[R]()); err != nil {
 		panic(fmt.Sprintf("schema.DefineExternal(%s): %v", name, err))
 	}
@@ -144,7 +144,26 @@ func DefineExternal[R any](name, doc string, ext *External,
 	for _, o := range opts {
 		o(&def)
 	}
-	return Table[R]{def: def, build: build}
+	return withRowType(Table[R]{def: def, build: build})
+}
+
+// withRowType is t with its definition's RowType and type-erased builder
+// (see TableDef.BuildAny) set.
+func withRowType[R any](t Table[R]) Table[R] {
+	t.def.RowType = reflect.TypeFor[R]()
+	typed := t // Build reads only plan and build, not def.build
+	t.def.build = func(rows []any, scope fileid.Scope) (arrow.Table, error) {
+		rs := make([]R, len(rows))
+		for i, r := range rows {
+			v, ok := r.(R)
+			if !ok {
+				return nil, fmt.Errorf("%s: row %d is %T, want %s", t.def.Name, i, r, t.def.RowType)
+			}
+			rs[i] = v
+		}
+		return typed.Build(rs, scope)
+	}
+	return t
 }
 
 // plan is how a row struct maps onto its columns: computed once by Define.

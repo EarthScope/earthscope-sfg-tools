@@ -1,7 +1,7 @@
-// Package storage is the two interfaces data moves through, and the types
-// they exchange: a Reader yields Batches of rows, a Writer takes them.
-// Implementations live in subpackages (raw, files); nothing here knows how
-// a backend stores its rows. convert connects one Reader to one Writer.
+// Package storage holds the types the storage backends (subpackages raw,
+// files, rinex, iceberg) share: a Batch of one table's rows, what was
+// written (Output), raw file provenance (SourceFile) and time windows.
+// Nothing here knows how a backend stores its rows.
 //
 // Layering: storage and its subpackages do not import convert or cmd.
 package storage
@@ -19,17 +19,16 @@ import (
 // recognises: it is skipped, not a failure.
 var ErrSkipped = errors.New("not a recognised raw file")
 
-// A Batch is one piece of one table: a Reader yields many per table, one per
-// raw file (and parser) or one per stream-hour of an Iceberg table.
+// A Batch is one piece of one table, e.g. one raw file's rows (per parser).
 //
 // A Batch with Err set carries no Table: it reports that its piece (the
 // file at Source.Path, when Source is set) could not be read, and the run
 // goes on. Ref is then the table that was being read, if known.
 //
-// Ownership of a Batch's Table passes to yield when a Reader calls it,
-// whatever yield returns: the Reader must not use or release the Table
-// after the call, and yield releases it (convert.Run does so once the Writer
-// returns). A Writer that keeps the Table beyond Write must Retain it.
+// Ownership of a Batch's Table passes to whoever a backend hands it to (a
+// yield callback), whatever that returns: the backend must not use or
+// release the Table after the call, and the receiver releases it. A receiver
+// that keeps the Table beyond the call must Retain it.
 type Batch struct {
 	Ref    schema.TableRef
 	Table  arrow.Table
@@ -37,37 +36,27 @@ type Batch struct {
 	Err    error
 }
 
-// A Reader yields the rows a Selection picks.
+// Reader yields the batches selected from a storage backend.
 type Reader interface {
-	// Tables are the tables the Reader can yield.
 	Tables() []schema.TableRef
-	// Read calls yield once per Batch, in order, and stops at the first
-	// error yield returns (and returns it). yield owns each Batch's Table
-	// (see Batch). An error from Read itself means
-	// the source could not be read at all; a failure confined to one piece
-	// is a Batch with Err instead.
-	Read(ctx context.Context, sel Selection, yield func(Batch) error) error
+	Read(context.Context, Selection, func(Batch) error) error
 }
 
-// A Writer takes the Batches of a run.
+// Writer takes batches written by a conversion. Close finishes writing and
+// returns everything written, in the order it was written, even when it
+// also returns an error. A Writer that cannot hold the rows it is given
+// together (the selection must be narrowed) returns an error wrapping
+// ErrSelection.
 type Writer interface {
-	// Accepts reports whether the Writer can write ref's table.
-	Accepts(ref schema.TableRef) bool
-	// Write writes one Batch (many are written per table) and returns what
-	// it wrote now, which may be nothing for a Writer that holds batches
-	// until Close. A Writer reports its outputs through this return value or
-	// through an Outputs() []Output method that convert.Run calls after
-	// Close, not both.
-	Write(ctx context.Context, b Batch) ([]Output, error)
-	// Close finishes the run. A Writer that holds data until Close writes it
-	// here.
-	Close() error
+	Accepts(schema.TableRef) bool
+	Write(context.Context, Batch) error
+	Close() ([]Output, error)
 }
 
-// An Output is something a Writer wrote.
+// An Output is something a backend wrote.
 type Output struct {
 	Ref   schema.TableRef
-	Kind  string // "file" when empty; the Iceberg Writer's is "iceberg"
+	Kind  string // "file" when empty; "iceberg" for an Iceberg table; "arrow" for a stream
 	Path  string
 	Rows  int64
 	Bytes int64

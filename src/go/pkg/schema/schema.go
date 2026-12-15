@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -11,12 +12,12 @@ import (
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 )
 
 // A TableDef declares one Iceberg table: its schema, value checks,
 // partitioning, sort order and properties, and how rows are validated
-// against it. Package earthscope declares the SFG tables with it.
+// against it. The SFG tables are declared with it in tables.go.
 
 // StreamEDID names the stream_edid column every table declares first:
 // the rows' stream EDID, which parsers fill. It is the only identity
@@ -79,22 +80,44 @@ type TableDef struct {
 	// SortBy names the columns of the table's ascending sort order.
 	SortBy []string
 	// External, when set, supplies the whole table definition from the
-	// library that owns it (see earthscope.GNSSObs); Schema, Checks and
+	// library that owns it (see schema.GNSSObs); Schema, Checks and
 	// SortBy are then unused, and PartitionBy, if set, overrides its
 	// partition spec. An External table is never evolved: its schema is
 	// the other library's to change.
 	External *External
 	// TimeColumn is the timestamp column that orders a stream's rows.
-	// Table.Replace replaces existing rows by (stream_edid, TimeColumn
-	// window), so re-ingesting a file does not duplicate its rows;
-	// Table.Append only adds rows.
+	// The Iceberg Writer replaces existing rows by (stream_edid,
+	// TimeColumn window), so re-ingesting a file does not duplicate its
+	// rows.
 	TimeColumn string
 	// Sources are the log sources whose rows the parsers write into this
 	// definition's Level 0 placement (declared by earthscope; fileparse's
 	// parsers stamp them). Empty for definitions no parser fills. A
 	// definition shared with product databases (CommunityStandard in
 	// gnssa_l2) carries the same list, which does not apply there.
-	Sources []edid.LogSource
+	Sources []fileid.LogSource
+
+	// RowType is the Go row struct of the table, the R of Define[R] or
+	// DefineExternal[R]; nil for a TableDef built by hand. With BuildAny it
+	// lets a caller holding rows of unknown static type (e.g. a
+	// fileparse.ParseResults) find the table's rows by type and build it
+	// (registry.Build).
+	RowType reflect.Type
+
+	// build is Table[R].Build with its rows type-erased; set by Define and
+	// DefineExternal. See BuildAny.
+	build func(rows []any, scope fileid.Scope) (arrow.Table, error)
+}
+
+// BuildAny is Table[R].Build for rows held as any, each of which must be
+// d.RowType: the rows of a table found by its RowType. It is an error for a
+// TableDef not made by Define or DefineExternal, or for a row of another
+// type.
+func (d TableDef) BuildAny(rows []any, scope fileid.Scope) (arrow.Table, error) {
+	if d.build == nil {
+		return nil, fmt.Errorf("%s: no row type; define it with schema.Define", d.Name)
+	}
+	return d.build(rows, scope)
 }
 
 // IcebergSchema is the table's Iceberg schema: Schema, or External's.

@@ -1,4 +1,4 @@
-"""Tests for the NovAtel Level 0 parsers (``sfg convert``) and conform_arrow."""
+"""Tests for TableDef.conform_arrow. Parsing through sfg is tested in test_sfg.py."""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,14 +15,8 @@ from earthscope_sfg_tools.datamodels.iceberg.schemas import (  # noqa: E402
     SOUND_SPEED,
     Scope,
 )
-from earthscope_sfg_tools.utils.go_utils import (  # noqa: E402
-    BinaryNotFoundError,
-    find_binary,
-)
 
 DATA = Path(__file__).parent / "data"
-NOV000 = DATA / "test_gcc1_20250821_205746_00062_NOV000.bin"
-NOV770 = DATA / "test_20260331_174553_00030_NOV770.raw"
 SCOPE = Scope("NCB", "GCC1", "2025_A_1126")
 T0 = datetime(2025, 1, 1, tzinfo=UTC)
 
@@ -99,60 +93,3 @@ def _empty_observations() -> pa.Table:
     stamped = {"station_id", "Network", "Campaign", "Log_Source", "publish_time"}
     fields = [f for f in GNSS_OBSERVATIONS.schema.as_arrow() if f.name not in stamped]
     return pa.schema(fields).empty_table()
-
-
-# ---------------------------------------------------------------------------
-# sfg convert — require the Go binary
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture(scope="module")
-def sfg_binary():
-    try:
-        find_binary()
-    except BinaryNotFoundError:
-        pytest.skip("sfg binary not available")
-
-
-@pytest.fixture(scope="module")
-def nov000_tables(sfg_binary):
-    from earthscope_sfg_tools.novatel_tools.novatel_level0_operations import (
-        nov000_to_level0,
-    )
-
-    return nov000_to_level0(NOV000, SCOPE)
-
-
-def test_nov000_cold_start_logs_are_dropped(nov000_tables):
-    # The fixture is a receiver cold start: every log has time status UNKNOWN,
-    # so Level 0 ingest keeps none of them and Go writes no table.
-    assert nov000_tables == {}
-
-
-@pytest.fixture(scope="module", params=[0, 1], ids=lambda a: f"ant{a}")
-def nov770_table(sfg_binary, request):
-    from earthscope_sfg_tools.novatel_tools.novatel_level0_operations import (
-        nov770_to_gnss_observations,
-    )
-
-    return request.param, nov770_to_gnss_observations(
-        NOV770, SCOPE, antenna=request.param
-    )
-
-
-def test_nov770_antennas_kept_separate(nov770_table):
-    antenna, table = nov770_table
-    assert table.num_rows > 0
-    suffix = "_1" if antenna else ""
-    streams = set(table["stream_edid"].to_pylist())
-    assert streams == {f"NCB.GCC1.2025_A_1126.NOV770.RANGECMP5B{suffix}"}
-
-
-def test_nov770_observations_follow_go_layout(nov770_table):
-    _, obs = nov770_table
-    assert {"stream_edid", "time_utc", "time_gpst", "satellite_id"} <= set(
-        obs.column_names
-    )
-    assert set(obs["constellation"].to_pylist()) <= set("GRECJIS")
-    assert obs["code"].null_count < obs.num_rows
-    assert obs["time_gpst"].type.tz == "UTC"

@@ -1,6 +1,8 @@
 package earthscope
 
-import "github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+import (
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+)
 
 // The SFG catalog's shape (see schema.CatalogDef): one database per
 // level. gnssa_l0 holds parsed records, gnssa_l1 and gnssa_l2 products built
@@ -13,31 +15,31 @@ var (
 		Name: "gnssa_l0",
 		Doc:  "Level 0: records parsed from raw files, one table per record type, and GNSS-A shots parsed from DFOP00.",
 		Tables: []schema.TableDef{
-			TWTTTable.Def(),
-			INSPVATable.Def(),
-			INSSTDEVTable.Def(),
-			GNSSObsTable.Def(),
-			AttitudeAHRSTable.Def(),
-			SoundSpeedTable.Def(),
-			GNSSAntennaPositionsTable.Def(),
-			GNSSSatellitesInViewTable.Def(),
-			GNSSDOPTable.Def(),
-			GNSSCourseSpeedTable.Def(),
-			TransceiverInterrogationsTable.Def(),
-			TransceiverRangesTable.Def(),
-			TransceiverSettingsTable.Def(),
-			CommunityStandardTable.Def(),
+			schema.TWTTTable.Def(),
+			schema.INSPVATable.Def(),
+			schema.INSSTDEVTable.Def(),
+			schema.GNSSObsTable.Def(),
+			schema.AttitudeAHRSTable.Def(),
+			schema.SoundSpeedTable.Def(),
+			schema.GNSSAntennaPositionsTable.Def(),
+			schema.GNSSSatellitesInViewTable.Def(),
+			schema.GNSSDOPTable.Def(),
+			schema.GNSSCourseSpeedTable.Def(),
+			schema.TransceiverInterrogationsTable.Def(),
+			schema.TransceiverRangesTable.Def(),
+			schema.TransceiverSettingsTable.Def(),
+			schema.CommunityStandardTable.Def(),
 		},
 	}
 	GNSSA_L1 = schema.DatabaseDef{
 		Name:   "gnssa_l1",
-		Doc:    "Level 1: PPP and smoothed antenna tracks, and GNSS-A built with Level 0 antenna positions.",
-		Tables: []schema.TableDef{GNSSAntennaPositionsPPPTable.Def()},
+		Doc:    "Level 1: PPP and smoothed antenna tracks, GNSS-A built with Level 0 antenna positions, and quality checks of RINEX files written from Level 0 observations.",
+		Tables: []schema.TableDef{schema.GNSSAntennaPositionsPPPTable.Def(), schema.RinexQCTable.Def()},
 	}
 	GNSSA_L2 = schema.DatabaseDef{
 		Name:   "gnssa_l2",
 		Doc:    "Level 2: GNSS-A built with the Level 1 smoothed antenna track.",
-		Tables: []schema.TableDef{GarposTable.Def(), CommunityStandardTable.Def()},
+		Tables: []schema.TableDef{schema.GarposTable.Def(), schema.CommunityStandardTable.Def()},
 	}
 )
 

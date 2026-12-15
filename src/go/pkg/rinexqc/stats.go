@@ -23,35 +23,35 @@ const (
 )
 
 type SVStats struct {
-	Mean float64
-	Std  float64
-	Min  float64
-	Max  float64
-	N    int
+	Mean float64 `json:"mean"`
+	Std  float64 `json:"std"`
+	Min  float64 `json:"min"`
+	Max  float64 `json:"max"`
+	N    int     `json:"n"`
 }
 
 type MPStats struct {
-	MP1RMS *float64
-	MP2RMS *float64
-	NObs   int
+	MP1RMS *float64 `json:"mp1_rms"`
+	MP2RMS *float64 `json:"mp2_rms"`
+	NObs   int      `json:"obs"`
 }
 
 type GapEntry struct {
-	Start       time.Time
-	End         time.Time
-	DurationSec float64
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end"`
+	DurationSec float64   `json:"duration_sec"`
 }
 
 type EpochSummary struct {
-	NEpochs        int
-	FirstEpoch     time.Time
-	LastEpoch      time.Time
-	TimeSpanHours  float64
-	IntervalSec    float64
-	ExpectedEpochs int
-	SVsMean        float64
-	SVsMin         int
-	SVsMax         int
+	NEpochs        int       `json:"epochs"`
+	FirstEpoch     time.Time `json:"first_epoch"`
+	LastEpoch      time.Time `json:"last_epoch"`
+	TimeSpanHours  float64   `json:"time_span_hours"`
+	IntervalSec    float64   `json:"interval_sec"`
+	ExpectedEpochs int       `json:"expected_epochs"`
+	SVsMean        float64   `json:"svs_mean"`
+	SVsMin         int       `json:"svs_min"`
+	SVsMax         int       `json:"svs_max"`
 }
 
 type timeVal struct {

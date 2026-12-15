@@ -14,11 +14,14 @@
 # diffing this output with dev/verify/baseline.txt, and the glue output with
 # the local output.
 #
+# Every catalog command reads a catalog configuration this script writes in
+# its temporary directory (--config), never the user's.
+#
 # glue mode only ever touches the development databases: it needs
 # SFG_DEV_WAREHOUSE (an S3 prefix for development data, never production's)
-# and always passes --database-prefix dev_ (dev_gnssa_l0, dev_gnssa_l1,
-# dev_gnssa_l2). AWS credentials and region come from the default chain
-# (AWS_REGION, the profile).
+# and its configuration names only dev_gnssa_l0, dev_gnssa_l1 and
+# dev_gnssa_l2 as the catalog's databases. AWS credentials and region come
+# from the default chain (AWS_REGION, the profile).
 set -euo pipefail
 
 mode="${1:-}"
@@ -75,10 +78,14 @@ for f in "${fixtures[@]}"; do
 	}
 done
 
-# The warehouse flags every iceberg command takes.
+# The catalog flags every catalog command takes: the configuration written
+# here, whose one catalog is the default, and the Level 0 database by the
+# name the catalog gives it.
+config="$tmp/sfg.yaml"
 case "$mode" in
 local)
-	wh=(--catalog local --warehouse "$tmp/warehouse")
+	db=gnssa_l0
+	printf 'default: verify\ncatalogs:\n  verify:\n    type: local\n    warehouse: %s\n' "$tmp/warehouse" >"$config"
 	;;
 glue)
 	: "${SFG_DEV_WAREHOUSE:?set SFG_DEV_WAREHOUSE to the S3 prefix for development data}"
@@ -95,9 +102,16 @@ glue)
 		exit 2
 		;;
 	esac
-	wh=(--catalog glue --warehouse "$SFG_DEV_WAREHOUSE" --database-prefix "$dev_prefix")
+	db="${dev_prefix}gnssa_l0"
+	{
+		printf 'default: verify\ncatalogs:\n  verify:\n    type: glue\n    warehouse: %s\n    databases:\n' "$SFG_DEV_WAREHOUSE"
+		for level in gnssa_l0 gnssa_l1 gnssa_l2; do
+			printf '      %s%s: {schema: %s}\n' "$dev_prefix" "$level" "$level"
+		done
+	} >"$config"
 	;;
 esac
+wh=(--config "$config")
 
 # 1. Build sfg.
 say "building sfg"
@@ -137,9 +151,9 @@ say "iceberg build ($mode)"
 run build iceberg build "${wh[@]}"
 check iceberg-build "$rc"
 
-# ingest runs iceberg ingest of the three fixtures.
+# ingest runs sfg ingest of the three fixtures, each typed by its name.
 ingest() {
-	run "$1" iceberg ingest "${wh[@]}" --scope "$scope" --result "$tmp/$1.json" "${fixtures[@]}"
+	run "$1" ingest "${wh[@]}" --database "$db" --scope "$scope" --result "$tmp/$1.json" "${fixtures[@]}"
 }
 
 # counts DIR prints "table<TAB>stream_edid<TAB>rows" for every table with
@@ -150,8 +164,8 @@ counts() {
 	mkdir -p "$dir"
 	for t in "${tables[@]}"; do
 		rc=0
-		"$sfg" iceberg export "${wh[@]}" --scope "$scope" --table "gnssa_l0.$t" \
-			--format csv --out "$dir" >"$tmp/export-$t.log" 2>&1 || rc=$?
+		"$sfg" export "${wh[@]}" --database "$db" --scope "$scope" --table "$t" \
+			--format csv --out-dir "$dir" >"$tmp/export-$t.log" 2>&1 || rc=$?
 		# A table with no rows for the scope exports nothing and exits 1
 		# ("selection matched no rows"): it has no counts, which is not a failure.
 		if [ "$rc" = 1 ] && grep -q "selection matched no rows" "$tmp/export-$t.log"; then
@@ -162,10 +176,10 @@ counts() {
 			tail -n 5 "$tmp/export-$t.log" >&2
 			return 1
 		fi
-		# Each table is one file, <dir>/<database>/<table>/part-00000.csv.
+		# Each table is one file, <dir>/<NET>.<STA>.<CAMP>.<table>.<span>.csv.
 		# The stream_edid column is found from each header; streams are
-		# counted in the rows below it. A table with no rows has no files.
-		csvs=("$dir/gnssa_l0/$t"/*.csv)
+		# counted in the rows below it. A table with no rows has no file.
+		csvs=("$dir"/*."$t".*.csv)
 		[ -e "${csvs[0]}" ] || continue
 		awk -F, -v table="$t" '
 			FNR == 1 { col = 0; for (i = 1; i <= NF; i++) if ($i == "stream_edid") col = i; next }
@@ -176,7 +190,7 @@ counts() {
 }
 
 # 4-5. Ingest, export and count.
-say "iceberg ingest ($mode)"
+say "ingest ($mode)"
 ingest ingest
 check ingest "$rc"
 say "counting rows"
@@ -200,7 +214,7 @@ awk '/"type": "NOV000"/ { getline; if ($0 ~ /"status": "ok"/) ok = 1 } END { exi
 check fixtures-yield "$yield_rc"
 
 # 6. Ingest again: replacing must leave the counts unchanged.
-say "iceberg ingest again ($mode)"
+say "ingest again ($mode)"
 ingest reingest
 check reingest-run "$rc"
 rc=0
@@ -214,7 +228,7 @@ fi
 # bad-log-source: a log source no table lists is a usage error (exit 2), found
 # before any file is read, so nothing is written (the counts are unchanged).
 rc=0
-"$sfg" iceberg ingest "${wh[@]}" --scope "$scope" --log-source TCVR00.NOPE \
+"$sfg" ingest "${wh[@]}" --database "$db" --scope "$scope" --log-source TCVR00.NOPE \
 	--result "$tmp/bad-log-source.json" "${fixtures[2]}" >"$tmp/bad-log-source.log" 2>&1 || rc=$?
 bad_rc=0
 [ "$rc" = 2 ] || bad_rc=1
@@ -229,8 +243,9 @@ if [ "$mode" = local ]; then
 	empty="$tmp/empty-warehouse"
 	mkdir -p "$empty"
 	rc=0
-	"$sfg" iceberg export --catalog local --warehouse "$empty" --scope "$scope" --table "gnssa_l0.inspva" \
-		--format csv --out "$tmp/empty-out" >"$tmp/load-creates-nothing.log" 2>&1 || rc=$?
+	printf 'default: empty\ncatalogs:\n  empty:\n    type: local\n    warehouse: %s\n' "$empty" >"$tmp/empty.yaml"
+	"$sfg" export --config "$tmp/empty.yaml" --database gnssa_l0 --scope "$scope" --table inspva \
+		--format csv --out-dir "$tmp/empty-out" >"$tmp/load-creates-nothing.log" 2>&1 || rc=$?
 	lc_rc=0
 	[ "$rc" != 0 ] || lc_rc=1
 	[ ! -e "$empty/catalog.db" ] || lc_rc=1
@@ -239,19 +254,15 @@ else
 	check load-creates-nothing 0
 fi
 
-# raw -> files: each fixture to CSV under $tmp/files/<database>/<table>/, one
-# file per raw file and table. The per-table, per-stream counts of those CSVs
-# must equal the count lines (count-files lines are compared with them in
-# baseline.txt). A fixture that fails to convert fails the run.
+# raw -> files: the fixtures parsed to CSV in $tmp/files, one file per table,
+# each fixture typed by its name. The per-table, per-stream counts of those
+# CSVs must equal the count lines (count-files lines are compared with them
+# in baseline.txt). A failed parse fails the run.
 say "raw to files"
-types=(NOV770 NOV000 DFOP00)
-for i in 0 1 2; do
-	run "files-${types[$i]}" convert --source raw --source-type "${types[$i]}" --scope "$scope" \
-		--sink files --table-format csv --sink-uri "$tmp/files" --source-uri "${fixtures[$i]}"
-	[ "$rc" = 0 ] || failed=1
-done
+run parse parse --scope "$scope" --format csv --out-dir "$tmp/files" "${fixtures[@]}"
+[ "$rc" = 0 ] || failed=1
 for t in "${tables[@]}"; do
-	csvs=("$tmp/files/gnssa_l0/$t"/*.csv)
+	csvs=("$tmp/files"/*."$t".*.csv)
 	[ -e "${csvs[0]}" ] || continue
 	awk -F, -v table="$t" '
 		FNR == 1 { col = 0; for (i = 1; i <= NF; i++) if ($i == "stream_edid") col = i; next }
@@ -259,36 +270,6 @@ for t in "${tables[@]}"; do
 		END { for (s in n) printf "count-files\t%s\t%s\t%d\n", table, s, n[s] }
 	' "${csvs[@]}" >>"$lines"
 done
-
-# files-to-iceberg: raw -> Parquet files, then those files -> a fresh local
-# warehouse (in either mode: it never touches Glue), then export. The per-stream
-# counts must equal the count lines, which also exercises the files source.
-say "files to iceberg"
-fi_rc=0
-for i in 0 1 2; do
-	run "pq-${types[$i]}" convert --source raw --source-type "${types[$i]}" --scope "$scope" \
-		--sink files --table-format parquet --sink-uri "$tmp/pq" --source-uri "${fixtures[$i]}"
-	[ "$rc" = 0 ] || fi_rc=1
-done
-run files-to-iceberg convert --source files --source-uri "$tmp/pq" --table-format parquet --scope "$scope" \
-	--sink iceberg --sink-catalog local --sink-uri "$tmp/warehouse-files"
-[ "$rc" = 0 ] || fi_rc=1
-# Only the tables the files hold were created in that warehouse.
-wh_saved=("${wh[@]}")
-tables_saved=("${tables[@]}")
-wh=(--catalog local --warehouse "$tmp/warehouse-files")
-tables=()
-for t in "${tables_saved[@]}"; do
-	[ -d "$tmp/pq/gnssa_l0/$t" ] && tables+=("$t")
-done
-rc=0
-counts "$tmp/export-files" >"$tmp/counts-files" || rc=$?
-wh=("${wh_saved[@]}")
-tables=("${tables_saved[@]}")
-[ "$rc" = 0 ] || fi_rc=1
-cmp -s <(LC_ALL=C sort "$tmp/counts1") <(LC_ALL=C sort "$tmp/counts-files") || fi_rc=1
-[ -s "$tmp/counts-files" ] || fi_rc=1
-check files-to-iceberg "$fi_rc"
 
 # partial: a file that fails to parse beside one that parses is a partial run
 # (exit 3): the good file's CSV is written and the bad file is reported failed.
@@ -298,9 +279,9 @@ mkdir -p "$tmp/partial"
 # as lines: one line longer than the reader's 16 MiB limit.
 head -c 17000000 /dev/zero | tr '\0' x >"$tmp/partial/bad_DFOP00.raw"
 rc=0
-"$sfg" convert --source raw --source-type DFOP00 --scope "$scope" --sink files --table-format csv \
-	--sink-uri "$tmp/partial/out" --result "$tmp/partial/result.json" \
-	--source-uri "${fixtures[2]}" --source-uri "$tmp/partial/bad_DFOP00.raw" \
+"$sfg" parse --file-type DFOP00 --scope "$scope" --format csv \
+	--out-dir "$tmp/partial/out" --result "$tmp/partial/result.json" \
+	"${fixtures[2]}" "$tmp/partial/bad_DFOP00.raw" \
 	>"$tmp/partial/run.log" 2>&1 || rc=$?
 partial_rc=0
 [ "$rc" = 3 ] || partial_rc=1
@@ -310,7 +291,8 @@ input_status() { awk -v name="$1" -v want="$2" '
 	END { exit !ok }' "$tmp/partial/result.json"; }
 input_status bad_DFOP00.raw failed || partial_rc=1
 input_status test_gcc1_20250822_DFOP00.raw ok || partial_rc=1
-[ -f "$tmp/partial/out/gnssa_l0/inspva/test_gcc1_20250822_DFOP00.csv" ] || partial_rc=1
+inspva=("$tmp/partial/out"/*.inspva.*.csv)
+[ -f "${inspva[0]}" ] || partial_rc=1
 check partial "$partial_rc"
 
 # 7. RINEX from the raw NOV770 fixture, once per NOV770 gnss_observations
@@ -323,13 +305,13 @@ streams="$(awk -F'\t' '$1 == "gnss_observations" && $2 ~ /\.NOV770\./ { print $2
 [ -n "$streams" ] || rinex_rc=1
 for stream in $streams; do
 	log_source="${stream##*.}"
-	say "sfg rinex $log_source"
+	say "sfg rinex export $log_source"
 	out="$tmp/rinex-$log_source"
 	rc=0
-	"$sfg" rinex --type NOV770 --log-source "$log_source" --settings "$settings" \
-		--out "$out" "$nov770" >"$tmp/rinex-$log_source.log" 2>&1 || rc=$?
+	"$sfg" rinex export --log-source "NOV770.$log_source" --settings "$settings" \
+		--out-dir "$out" "$nov770" >"$tmp/rinex-$log_source.log" 2>&1 || rc=$?
 	if [ "$rc" != 0 ]; then
-		say "sfg rinex $log_source exited $rc:"
+		say "sfg rinex export $log_source exited $rc:"
 		tail -n 5 "$tmp/rinex-$log_source.log" >&2
 		rinex_rc=1
 		continue
@@ -347,13 +329,13 @@ check rinex "$rinex_rc"
 ri_rc=0
 for stream in $streams; do
 	log_source="${stream##*.}"
-	say "sfg rinex --source iceberg $log_source"
+	say "sfg rinex export from the catalog $log_source"
 	out="$tmp/rinex-iceberg-$log_source"
 	rc=0
-	"$sfg" rinex --source iceberg "${wh[@]}" --scope "$scope" --type NOV770 --log-source "$log_source" \
-		--settings "$settings" --out "$out" >"$tmp/rinex-iceberg-$log_source.log" 2>&1 || rc=$?
+	"$sfg" rinex export "${wh[@]}" --database "$db" --scope "$scope" --log-source "NOV770.$log_source" \
+		--settings "$settings" --out-dir "$out" >"$tmp/rinex-iceberg-$log_source.log" 2>&1 || rc=$?
 	if [ "$rc" != 0 ]; then
-		say "sfg rinex --source iceberg $log_source exited $rc:"
+		say "sfg rinex export from the catalog $log_source exited $rc:"
 		tail -n 5 "$tmp/rinex-iceberg-$log_source.log" >&2
 		ri_rc=1
 		continue
@@ -371,8 +353,8 @@ check rinex-iceberg "$ri_rc"
 # (two antennas), and a RINEX file is one antenna's: without --log-source the
 # command is a usage error (exit 2) naming both streams, and writes nothing.
 rc=0
-"$sfg" rinex --source iceberg "${wh[@]}" --scope "$scope" --settings "$settings" \
-	--out "$tmp/rinex-two" >"$tmp/rinex-two.log" 2>&1 || rc=$?
+"$sfg" rinex export "${wh[@]}" --database "$db" --scope "$scope" --settings "$settings" \
+	--out-dir "$tmp/rinex-two" >"$tmp/rinex-two.log" 2>&1 || rc=$?
 two_rc=0
 [ "$rc" = 2 ] || two_rc=1
 n_streams=0
@@ -387,13 +369,13 @@ check rinex-two-streams "$two_rc"
 # rinex-bad-log-source: a log source that exists but is not a gnss_observations
 # stream (an INS log) is a usage error (exit 2), not a failed run.
 rc=0
-"$sfg" rinex --source iceberg "${wh[@]}" --scope "$scope" --type NOV000 --log-source INSPVAA \
-	--settings "$settings" --out "$tmp/rinex-bad" >"$tmp/rinex-bad.log" 2>&1 || rc=$?
+"$sfg" rinex export "${wh[@]}" --database "$db" --scope "$scope" --log-source NOV000.INSPVAA \
+	--settings "$settings" --out-dir "$tmp/rinex-bad" >"$tmp/rinex-bad.log" 2>&1 || rc=$?
 bad_rc=0
 [ "$rc" = 2 ] || bad_rc=1
 rc=0
-"$sfg" rinex --source iceberg "${wh[@]}" --scope "$scope" --type DFOP00 --log-source INSPVAA \
-	--settings "$settings" --out "$tmp/rinex-bad" >"$tmp/rinex-bad2.log" 2>&1 || rc=$?
+"$sfg" rinex export "${wh[@]}" --database "$db" --scope "$scope" --log-source DFOP00.INSPVAA \
+	--settings "$settings" --out-dir "$tmp/rinex-bad" >"$tmp/rinex-bad2.log" 2>&1 || rc=$?
 [ "$rc" = 2 ] || bad_rc=1
 check rinex-bad-log-source "$bad_rc"
 

@@ -1,19 +1,15 @@
-// Package files is the CSV, Parquet and Arrow IPC file Writer: the Batches of
-// a table become one file per source under <dir>/<database>/<table>/.
+// Package files writes tables of rows to CSV, Parquet or Arrow IPC files
+// (WriteFile).
 package files
 
 import (
 	"bufio"
-	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
@@ -24,7 +20,6 @@ import (
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
@@ -43,192 +38,70 @@ const (
 // Ext is the file extension of f, without the dot.
 func (f Format) Ext() string { return string(f) }
 
-// Writer appends the Batches of each table into one file per output name,
-// <dir>/<database>/<table>/<name>.<ext>: the name is the Batch's source file
-// name without its extension, or part-00000 when it has no source. Batches of
-// one source (and table) share a file; two sources with the same name get
-// -2, -3, ... after it. Each file is written to a temporary file and renamed
-// into place by Close, so a failure leaves nothing partial: a Batch whose
-// write fails drops its file, and Close finalises the rest. A Batch with no
-// rows writes nothing. It accepts every ref.
+// WriteFile writes tables, which must share one schema, to one file at path
+// in format, in order, and creates path's directory if needed. The file is
+// written under a temporary name and renamed into place, so a failed write
+// leaves nothing partial and an existing file at path is replaced only by a
+// complete one. Writing no tables, or tables of different schemas, is an
+// error; tables with no rows are fine (the file then has a header or schema
+// only).
 //
-// A Parquet file records the raw files its rows were parsed from (the
-// Batches' Source, path and SHA-256) in its key-value metadata, under the
-// keys of storage.SourceProps, so the Reader can carry them on to a sink
-// that records provenance. A file's Batches share one source, so it records
-// one; Batches without a Source record none. CSV and Arrow files carry no
-// such metadata.
-//
-// Write returns no outputs; the files are reported by Outputs, after Close.
-type Writer struct {
-	dir    string
-	format Format
-
-	mu      sync.Mutex
-	open    map[string]*openFile // table dir + source path -> file
-	dropped map[string]bool      // keys whose file failed
-	used    map[string]bool      // final paths allocated in this run
-	outs    []storage.Output
-	closed  bool
-}
-
-// openFile is a file being written.
-type openFile struct {
-	ref  schema.TableRef
-	path string // final path
-	tmp  *os.File
-	bw   *bufio.Writer
-	enc  encoder
-	rows int64
-	srcs []storage.SourceFile // the distinct Sources of its Batches
-}
-
-// NewWriter makes a Writer of format into dir, which is created when the
-// first file is written.
-func NewWriter(dir string, format Format) (*Writer, error) {
-	switch format {
-	case CSV, Parquet, Arrow:
-	default:
-		return nil, fmt.Errorf("unknown table format %q (want %s, %s or %s)", format, Parquet, CSV, Arrow)
+// A Parquet file records sources, the raw files its rows were parsed from
+// (path and SHA-256), in its key-value metadata under the keys of
+// storage.SourceProps. CSV and Arrow files carry no such metadata.
+func WriteFile(path string, format Format, tables []arrow.Table, sources ...storage.SourceFile) (err error) {
+	if len(tables) == 0 {
+		return fmt.Errorf("writing %s: no tables", path)
 	}
-	if dir == "" {
-		return nil, fmt.Errorf("files writer needs a directory")
-	}
-	return &Writer{dir: dir, format: format, open: map[string]*openFile{},
-		dropped: map[string]bool{}, used: map[string]bool{}}, nil
-}
-
-// Accepts is true for every table.
-func (w *Writer) Accepts(schema.TableRef) bool { return true }
-
-// Write appends b's rows to its file, opening it on the first Batch.
-func (w *Writer) Write(ctx context.Context, b storage.Batch) ([]storage.Output, error) {
-	if b.Table == nil {
-		return nil, fmt.Errorf("%s: batch has no table", b.Ref)
-	}
-	if b.Table.NumRows() == 0 {
-		return nil, nil // nothing to write: not an empty file
-	}
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return nil, fmt.Errorf("%s: write after close", b.Ref)
-	}
-	dir := filepath.Join(w.dir, b.Ref.Database, b.Ref.Def.Name)
-	srcPath := ""
-	if b.Source != nil {
-		srcPath = b.Source.Path
-	}
-	key := dir + "\x00" + srcPath
-	if w.dropped[key] {
-		return nil, fmt.Errorf("%s: an earlier batch of this file failed", b.Ref)
-	}
-	f, ok := w.open[key]
-	if !ok {
-		var err error
-		if f, err = w.create(dir, srcPath, b); err != nil {
-			w.dropped[key] = true
-			return nil, err
+	sc := tables[0].Schema()
+	for i, t := range tables[1:] {
+		if !t.Schema().Equal(sc) {
+			return fmt.Errorf("writing %s: table %d's schema differs from the first's", path, i+1)
 		}
-		w.open[key] = f
 	}
-	if err := writeTable(f.enc, b.Table); err != nil {
-		w.drop(key, f)
-		return nil, err
-	}
-	f.rows += b.Table.NumRows()
-	if b.Source != nil && !slices.Contains(f.srcs, *b.Source) {
-		f.srcs = append(f.srcs, *b.Source)
-	}
-	return nil, nil
-}
-
-// create opens the temporary file for b's output.
-func (w *Writer) create(dir, srcPath string, b storage.Batch) (*openFile, error) {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	stem := "part-00000"
-	if srcPath != "" {
-		base := filepath.Base(srcPath)
-		stem = strings.TrimSuffix(base, filepath.Ext(base))
-	}
-	path := filepath.Join(dir, stem+"."+w.format.Ext())
-	for i := 2; w.used[path]; i++ {
-		path = filepath.Join(dir, fmt.Sprintf("%s-%d.%s", stem, i, w.format.Ext()))
+		return err
 	}
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
 	if err != nil {
-		return nil, err
+		return err
 	}
-	bw := bufio.NewWriterSize(tmp, 1<<20)
-	enc, err := newBatchWriter(bw, b.Table.Schema(), w.format)
-	if err != nil {
-		tmp.Close()
-		os.Remove(tmp.Name())
-		return nil, err
-	}
-	w.used[path] = true
-	return &openFile{ref: b.Ref, path: path, tmp: tmp, bw: bw, enc: enc}, nil
-}
-
-// drop abandons f, leaving nothing behind, and refuses its later Batches.
-func (w *Writer) drop(key string, f *openFile) {
-	f.enc.Close()
-	f.tmp.Close()
-	os.Remove(f.tmp.Name())
-	delete(w.open, key)
-	w.dropped[key] = true
-}
-
-// Close finalises every open file: flush, close and rename into place. A file
-// that cannot be finalised is removed and its error returned.
-func (w *Writer) Close() error {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.closed {
-		return nil
-	}
-	w.closed = true
-	var errs []error
-	for _, key := range slices.Sorted(maps.Keys(w.open)) {
-		f := w.open[key]
-		err := recordSources(f.enc, f.srcs)
-		if cerr := f.enc.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil {
-			err = f.bw.Flush()
-		}
-		if cerr := f.tmp.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil {
-			err = os.Chmod(f.tmp.Name(), 0o644) // CreateTemp makes it private
-		}
-		if err == nil {
-			err = os.Rename(f.tmp.Name(), f.path)
-		}
-		var info os.FileInfo
-		if err == nil {
-			info, err = os.Stat(f.path)
-		}
+	defer func() {
 		if err != nil {
-			os.Remove(f.tmp.Name())
-			errs = append(errs, fmt.Errorf("%s: %w", f.path, err))
-			continue
+			tmp.Close()
+			os.Remove(tmp.Name())
+			err = fmt.Errorf("writing %s: %w", path, err)
 		}
-		w.outs = append(w.outs, storage.Output{Ref: f.ref, Path: f.path, Rows: f.rows, Bytes: info.Size()})
+	}()
+	bw := bufio.NewWriterSize(tmp, 1<<20)
+	enc, err := newBatchWriter(bw, sc, format)
+	if err != nil {
+		return err
 	}
-	w.open = map[string]*openFile{}
-	return errors.Join(errs...)
-}
-
-// Outputs are the files written, once Close has finalised them.
-func (w *Writer) Outputs() []storage.Output {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return slices.Clone(w.outs)
+	for _, t := range tables {
+		if err := writeTable(enc, t); err != nil {
+			enc.Close()
+			return err
+		}
+	}
+	if err := recordSources(enc, sources); err != nil {
+		enc.Close()
+		return err
+	}
+	if err := enc.Close(); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil { // CreateTemp makes it private
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // recordSources puts srcs in a Parquet file's key-value metadata; other

@@ -49,16 +49,51 @@ Activate a specific environment:
 pixi shell -e tiledb
 ```
 
-## Optional: build Go binaries
+## The `sfg` binary
 
-High-performance CLI tools (NovAtel → RINEX/TileDB conversion, RINEX QC) are
-written in Go and wrapped by the Python package. Build them with:
+Parsing, Iceberg ingest and export, RINEX and CRINEX are done by the Go `sfg`
+binary, driven from Python by `earthscope_sfg_tools.sfg.Sfg`. The SDK looks for
+it in this order: `$SFG_BINARY`, the binary inside a platform wheel,
+`src/go/build/sfg_<os>_<arch>` in a source checkout, then `sfg` on `PATH`.
+
+In a source checkout, build it with (Go 1.25+):
 
 ```bash
 pixi run build-go
 ```
 
-This requires Go 1.25+ and runs `make -B` inside `src/go/`.
+## Install with uv
+
+Each platform wheel carries its own `sfg` binary, so no Go is needed to install
+one. Build the wheels (needs uv and Go; `sfg` is pure Go, so one machine builds
+every platform):
+
+```bash
+scripts/build_wheels.sh
+```
+
+or only some platforms:
+
+```bash
+scripts/build_wheels.sh darwin/arm64 linux/amd64
+```
+
+The wheels land in `dist/`, one per platform: macOS arm64 and x86_64 (12+),
+Linux x86_64 and aarch64 (glibc or musl), and Windows amd64 and arm64. Install
+the matching one into a uv environment:
+
+```bash
+uv pip install --find-links dist earthscope-sfg-tools
+```
+
+or add it to a uv project:
+
+```bash
+uv add --find-links dist earthscope-sfg-tools
+```
+
+`uv pip install .` from a checkout builds a wheel for this machine, compiling
+`sfg` if Go is on `PATH`; without Go it installs the Python package alone.
 
 ## Verify the installation
 

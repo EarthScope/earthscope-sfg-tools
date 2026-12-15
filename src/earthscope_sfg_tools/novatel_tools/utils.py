@@ -9,7 +9,7 @@ in new code.
 import uuid
 from pathlib import Path
 
-from .rinex_metadata import RinexMetadata
+from ..sfg.models import RinexMetadata
 
 # Backward-compatible alias — existing ``from .utils import MetadataModel`` keeps working.
 MetadataModel = RinexMetadata

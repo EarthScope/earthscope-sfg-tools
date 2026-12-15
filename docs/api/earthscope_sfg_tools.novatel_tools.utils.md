@@ -9,7 +9,7 @@ compatible alias.  The helper functions below are thin shims kept for import
 compatibility; prefer ``RinexMetadata.load()`` and ``RinexMetadata.write()``
 in new code.
 
-## `check_metadata(meta: dict | earthscope_sfg_tools.novatel_tools.rinex_metadata.RinexMetadata) -> dict`
+## `check_metadata(meta: dict | earthscope_sfg_tools.sfg.models.RinexMetadata) -> dict`
 
 Validate a metadata dict or model and return a plain dict.
 
@@ -75,7 +75,7 @@ Args:
 Returns:
     Validated metadata as a plain ``dict``.
 
-## `resolve_metadata(metadata: 'dict | RinexMetadata | Path | str | None' = None, site: str | None = None) -> earthscope_sfg_tools.novatel_tools.rinex_metadata.RinexMetadata`
+## `resolve_metadata(metadata: 'dict | RinexMetadata | Path | str | None' = None, site: str | None = None) -> earthscope_sfg_tools.sfg.models.RinexMetadata`
 
 Resolve and validate metadata from any supported source.
 

@@ -1,5 +1,2 @@
-"""RINEX file utilities: Hatanaka (CRINEX) compression, metadata, and QC."""
-
-from .crinex import crinex_compress, crinex_decompress
-
-__all__ = ["crinex_compress", "crinex_decompress"]
+"""RINEX file utilities. CRINEX conversion and QC are ``Sfg.convert`` and
+``Sfg.rinex_qc`` in :mod:`earthscope_sfg_tools.sfg`."""

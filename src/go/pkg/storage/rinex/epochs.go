@@ -2,7 +2,6 @@ package rinex
 
 import (
 	"cmp"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -16,15 +15,21 @@ import (
 	"gitlab.com/earthscope/gnsstools/core/gnss"
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 )
 
 // ErrMultipleStreams is the error of rows from more than one stream: a RINEX
 // file holds one antenna's observations, so the stream must be chosen (by
 // log source) before writing. Writer.Write and ToEpochs wrap it with the
-// streams' EDIDs.
-var ErrMultipleStreams = errors.New("more than one gnss_observations stream")
+// streams' EDIDs. It is a storage.ErrSelection.
+var ErrMultipleStreams error = multipleStreams{}
+
+type multipleStreams struct{}
+
+func (multipleStreams) Error() string        { return "more than one gnss_observations stream" }
+func (multipleStreams) Is(target error) bool { return target == storage.ErrSelection }
 
 // obsColumns are the gnss_observations columns ToEpochs reads.
 var obsColumns = []string{
@@ -39,7 +44,7 @@ type strCol interface {
 	Value(int) string
 }
 
-// ToEpochs is the inverse of earthscope.GNSSObsTable.Build: it groups the rows of a
+// ToEpochs is the inverse of schema.GNSSObsTable.Build: it groups the rows of a
 // gnss_observations table back into epochs, in time order, and returns the
 // one stream_edid they all carry ("" and no epochs for a table with no rows).
 // Rows of more than one stream are an error wrapping ErrMultipleStreams that
@@ -227,7 +232,7 @@ func ToEpochs(t arrow.Table) (streamEDID string, epochs []observation.Epoch, err
 // split, is left exact and logged with a warning once per stream. A lock
 // time that is no bucket's lower bound is left exact.
 func restoreLockBounds(streamEDID string, epochs []observation.Epoch) {
-	fields, ok := edid.Split(streamEDID)
+	fields, ok := fileid.Split(streamEDID)
 	if !ok {
 		warnLockBounds(streamEDID, "stream_edid cannot be split")
 		return

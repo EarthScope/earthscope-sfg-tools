@@ -14,11 +14,11 @@ Rows are file types and columns are log sources. The same kind of stream has the
 
 Table codes: **PVA** inspva · **STD** insstdev · **OBS** gnss_observations · **POS** gnss_antenna_positions · **ATT** attitude_ahrs · **TT** travel_times · **SV** sound_speed · **SAT** gnss_satellites_in_view · **DOP** gnss_dop · **COG** gnss_course_speed · **INT** transceiver_interrogations · **RNG** transceiver_ranges · **SET** transceiver_settings.
 
-| File type | INSPVAA | INSSTDEVA | RANGEA | DUALANTENNAHEADINGA | RANGECMPB | RANGECMPB_1 | RANGECMP5B | RANGECMP5B_1 | BESTPOSB | RAWEPHEMB | GLOEPHEMERIS | INTG-RPLY | AHRS | GNSSINS | GNSSPSEUDO | NOV_HEADING | NOV_RANGE | GSA | GSV | VTG | CTD | SEABIRD | TGT | TRK | TMS | SENS | STATUS | NET | INTERROGATE | RANGE_RESULT | TCVR_CONFIG | TCVR_INFO |
+| File type | INSPVAA | INSSTDEVA | RANGEA | DUALANTENNAHEADINGA | RANGECMPB | RANGECMPB_1 | RANGECMP5B | RANGECMP5B_1 | BESTPOSB | RAWEPHEMB | GLOEPHEMERIS | INTG-RPLY | AHRS | GNSSINS | GNSSPSEUDO | NOV_HEADING | NOV_RANGE | GSA | GSV | VTG | CTD | SEABIRD | TGT | TRK | TMS | SENS | STATUS | NET | TCVRINTG | TCVRRANGE | TCVRCONFIG | TCVRInfo |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | NOV000 | PVA | STD | OBS | · | | | | | | | | | | | | | | | | | | | | | | | | | | | | |
 | NOV770 | | | | | OBS | OBS | OBS | OBS | · | · | · | | | | | | | | | | | | | | | | | | | | | |
-| DFOP00 | PVA | | | | | | | | | | | TT | · | · | | · | · | | | | | | | | | | | | | | | |
+| DFOP00 | PVA | | | | | | | | | | | TT | ATT | POS | | · | · | | | | | | | | | | | | | | | |
 | QCPIN | | | OBS | | | | | | | | | TT | ATT | POS | | | | | | | | | | | | | | | | | | |
 | AHRS00 | | | | | | | | | | | | | ATT | | | | | | | | | | | | | | | | | | | |
 | GNSS00 | | | | | | | | | | | | | | | POS | | | DOP | SAT | COG | | | | | | | | | | | | |
@@ -60,8 +60,8 @@ The raw folder also holds RINEX 3.04 conversions of one NOV770 file (`.26O/.26N/
 |---|---|---|---|
 | INTG-RPLY | interrogations paired with their replies | travel_times | |
 | INSPVAA | NovAtel INS block (`NOV_INS`) on each event | inspva | the NovAtel INS solution at event times, so it repeats NOV000 INSPVAA there; numeric statuses mapped to NovAtel's names, velocities taken as north/east/up (vx/vy/vz) |
-| AHRS | AHRS blocks | — | **not parsed**; AHRS00 logs the AHRS at full rate |
-| GNSSINS | GNSS blocks | — | **not parsed**: the NOV_INS position, rounded, with the receiver's single-point std devs. The positions equal INSPVA exactly |
+| AHRS | AHRS blocks | attitude_ahrs | one row per distinct block: the attitude the SV3 used at the event. AHRS00 logs the AHRS at full rate, on its own stream |
+| GNSSINS | GNSS blocks | gnss_antenna_positions | one row per distinct fix, in ECEF. Where the file has `NOV_INS` this is that position, rounded, with the receiver's single-point std devs; files from before 2025 have no `NOV_INS`, so this is their only position. A block that is not a fix (the string `ERR3`) gives no row |
 | NOV_HEADING | NovAtel heading block | — | **unparsed**; duplicates NOV000 DUALANTENNAHEADINGA at event times |
 | NOV_RANGE | NovAtel range block | — | **unparsed** in DFOP00 (QCPIN parses the same block as `RANGEA`) |
 
@@ -125,10 +125,10 @@ Requests to the transceiver (prefixed `<`) and its replies (`>`). This is the ra
 
 | Log source | Messages | Content | Table |
 |---|---|---|---|
-| INTERROGATE | `IR`, `IT`, `TRG` | interrogation setup and trigger: target address, receive window, transmit channel, delay (`IR:…,IR5209;RG0;W3600;LG26`, `IT:…,CI4805;D130`) | transceiver_interrogations: one row per trigger |
-| RANGE_RESULT | `BR` | per-ping detection: range, cross-correlation, SNR, level, telemetry, Doppler (`BR:…,IR5209;R0[XC21,SNR0,DBV0,TEL;NONE,DOP0.00]`) | transceiver_ranges: one row per transponder per ping, no-replies included (`detected` false). R is microseconds; it equals DFOP00's range for the same reply |
-| TCVR_CONFIG | `CS`, `PORT` | transceiver settings: TAT, block, windows, gains (`CS:2010,TAT640,BLK100,RXW3600,…`), serial ports | transceiver_settings, one row per key |
-| TCVR_INFO | `US`, `FS`, `DIAG` | unit serial and type, firmware, diagnostics | transceiver_settings, one row per key |
+| TCVRINTG | `IR`, `IT`, `TRG` | interrogation setup and trigger: target address, receive window, transmit channel, delay (`IR:…,IR5209;RG0;W3600;LG26`, `IT:…,CI4805;D130`) | transceiver_interrogations: one row per trigger |
+| TCVRRANGE | `BR` | per-ping detection: range, cross-correlation, SNR, level, telemetry, Doppler (`BR:…,IR5209;R0[XC21,SNR0,DBV0,TEL;NONE,DOP0.00]`) | transceiver_ranges: one row per transponder per ping, no-replies included (`detected` false). R is microseconds; it equals DFOP00's range for the same reply |
+| TCVRCONFIG | `CS`, `PORT` | transceiver settings: TAT, block, windows, gains (`CS:2010,TAT640,BLK100,RXW3600,…`), serial ports | transceiver_settings, one row per key |
+| TCVRInfo | `US`, `FS`, `DIAG` | unit serial and type, firmware, diagnostics | transceiver_settings, one row per key |
 
 **SLT1 2026 cross-checks:**
 - All 121 `BR` results have range `R0`, i.e. no reply. That matches the 121 no-reply DFOP00 events found earlier for this campaign.

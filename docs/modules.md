@@ -42,18 +42,34 @@ Validated observation and parsing schemas used across GNSS/acoustics workflows.
 | `SV3InterrogationData` | class | Sonardyne SV3 interrogation model. |
 | `SV3ReplyData` | class | Sonardyne SV3 reply model. |
 
-## novatel_tools
+## sfg
 
-NovAtel conversion, parsing, and helper operations for GNSS/RINEX workflows.
+Python client of the bundled Go `sfg` binary. Each method is one `sfg` run; the command line is logged at INFO on the `earthscope_sfg_tools.sfg` logger, and `sfg`'s log lines are forwarded to it.
 
 | Symbol | Type | Description |
 |---|---|---|
-| `nova2rnx` | function | Converts supported NovAtel logs to RINEX output. |
-| `novatel_ascii_2rinex` | function | Converts NovAtel ASCII input to RINEX. |
-| `nov0002rnx` | function | Runs NOV000 conversion path to RINEX. |
-| `novatel_binary_2rinex` | function | Converts NovAtel binary input to RINEX. |
-| `novatel_2rinex` | function | Alias for binary NovAtel-to-RINEX conversion. |
-| `rnxqc` | function | Runs RINEX quality control workflow. |
+| `Sfg` | class | The client; finds the binary at construction. |
+| `Sfg.parse` / `Sfg.parse_files` | method | Raw files into Level 0 tables (`sfg parse`), as Arrow tables or files. |
+| `Sfg.ingest` | method | Raw files, PRIDE kin files, RINEX (`rinex_qc`) or table files into a catalog (`sfg ingest`). |
+| `Sfg.write` | method | An Arrow table computed in Python into a Level 1/2 table (`sfg ingest --stdin`). |
+| `Sfg.export` / `Sfg.export_files` | method | Catalog tables as Arrow tables or files (`sfg export`). |
+| `Sfg.rinex_export` | method | Daily RINEX of one stream from raw NOV000/NOV770/QCPIN files or the catalog, optionally compressed and quality-checked (`sfg rinex export`). |
+| `Sfg.rinex_qc` / `Sfg.rinex_qc_rows` | method | RINEX QC (`sfg rinex qc`): full reports, a `rinex_qc` table file or catalog rows, chosen with `QcOptions`; or the rows as an Arrow table. |
+| `Sfg.convert` | method | CRINEX compression and decompression (`sfg convert`). |
+| `Sfg.run` | method | Runs a Job document, as `Result.job` holds one (`sfg run -f -`). |
+| `Catalog` | class | A catalog of an SFG catalog configuration file; `Catalog.local(dir)` writes one for a local warehouse. |
+| `Scope` | class | `NET/STA/CAMP`. |
+| `Result` | class | What a run did: inputs, streams, outputs, errors, exit code and command line. |
+| `RinexMetadata` | class | RINEX header settings (`sfg rinex export --settings`). |
+| `SfgError`, `SfgUsageError`, `SfgPartialError`, `BinaryNotFoundError` | exception | Exit 1, exit 2, exit 3 with `strict=True`, no binary. |
+
+## novatel_tools
+
+NovAtel RANGEA parsing and RINEX header metadata. RINEX conversion is `Sfg.rinex_export` (see `sfg`).
+
+| Symbol | Type | Description |
+|---|---|---|
+| `qcpin_to_novatelpin` | function | Writes the RANGEA logs of a QCPIN file as a NovAtel ASCII file. |
 | `deserialize_rangea` | function | Parses a RANGEA payload into typed records. |
 | `extract_rangea_from_qcpin` | function | Extracts RANGEA blocks from QCPIN content. |
 | `epoch_to_dict` | function | Converts parsed epoch records into dictionary form. |

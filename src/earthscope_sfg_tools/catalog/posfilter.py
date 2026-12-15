@@ -184,7 +184,9 @@ def inspva_positions(df: pd.DataFrame) -> pd.DataFrame:
     ellipsoidal height), one row per time, null sigmas (``inspva`` has none;
     take them from :func:`insstdev_sigmas`)."""
     df = df.drop_duplicates("time").sort_values("time")
-    x, y, z = geodetic2ecef(df["lat"].to_numpy(), df["lon"].to_numpy(), df["alt"].to_numpy())
+    x, y, z = geodetic2ecef(
+        df["lat"].to_numpy(), df["lon"].to_numpy(), df["alt"].to_numpy()
+    )
     return pd.DataFrame(
         {"time": df["time"].to_numpy(), "ant_x": x, "ant_y": y, "ant_z": z,
          "ant_sigx": np.nan, "ant_sigy": np.nan, "ant_sigz": np.nan}
@@ -196,7 +198,9 @@ def _file_types(stream_edids: pd.Series) -> pd.Series:
     return stream_edids.str.split(EDID_SEP, n=4).str[3]
 
 
-def insstdev_sigmas(gps: pd.DataFrame, insstdev: pd.DataFrame, *, tolerance: float = 1.0) -> pd.DataFrame:
+def insstdev_sigmas(
+    gps: pd.DataFrame, insstdev: pd.DataFrame, *, tolerance: float = 1.0
+) -> pd.DataFrame:
     """``gps`` with its ECEF sigmas replaced by the INS position sigmas.
 
     For positions from the INS solution: the SV3 GNSS block logged the INS
@@ -209,21 +213,29 @@ def insstdev_sigmas(gps: pd.DataFrame, insstdev: pd.DataFrame, *, tolerance: flo
     R diag(sig^2) R^T). Rows without one get null sigmas, which
     :func:`write_gps_pos_freed` drops.
     """
-    std = insstdev[["time", "lat_sig", "lon_sig", "alt_sig"]].dropna().sort_values("time")
+    std = (
+        insstdev[["time", "lat_sig", "lon_sig", "alt_sig"]].dropna().sort_values("time")
+    )
     gps = gps.sort_values("time")
     m = _nearest(gps["time"], std, tolerance)
-    lat, lon, _ = ecef2geodetic(gps["ant_x"].to_numpy(), gps["ant_y"].to_numpy(), gps["ant_z"].to_numpy())
+    lat, lon, _ = ecef2geodetic(
+        gps["ant_x"].to_numpy(), gps["ant_y"].to_numpy(), gps["ant_z"].to_numpy()
+    )
     lat, lon = np.radians(lat), np.radians(lon)
     # ECEF components of the local east, north and up unit vectors.
     east = np.stack([-np.sin(lon), np.cos(lon), np.zeros_like(lon)])
-    north = np.stack([-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)])
+    north = np.stack(
+        [-np.sin(lat) * np.cos(lon), -np.sin(lat) * np.sin(lon), np.cos(lat)]
+    )
     up = np.stack([np.cos(lat) * np.cos(lon), np.cos(lat) * np.sin(lon), np.sin(lat)])
     var = (
         east**2 * m["lon_sig"].to_numpy() ** 2
         + north**2 * m["lat_sig"].to_numpy() ** 2
         + up**2 * m["alt_sig"].to_numpy() ** 2
     )
-    return gps.assign(ant_sigx=np.sqrt(var[0]), ant_sigy=np.sqrt(var[1]), ant_sigz=np.sqrt(var[2]))
+    return gps.assign(
+        ant_sigx=np.sqrt(var[0]), ant_sigy=np.sqrt(var[1]), ant_sigz=np.sqrt(var[2])
+    )
 
 
 def _nearest(times: pd.Series, df: pd.DataFrame, tolerance: float) -> pd.DataFrame:
@@ -241,7 +253,9 @@ def _nearest(times: pd.Series, df: pd.DataFrame, tolerance: float) -> pd.DataFra
     return out
 
 
-def internal_delays(df: pd.DataFrame, site: PosfilterSite) -> tuple[dict[str, float], list[str]]:
+def internal_delays(
+    df: pd.DataFrame, site: PosfilterSite
+) -> tuple[dict[str, float], list[str]]:
     """Each transponder's turn-around time [s] for GNATSS ``internal_delay``,
     and warnings.
 
@@ -255,18 +269,29 @@ def internal_delays(df: pd.DataFrame, site: PosfilterSite) -> tuple[dict[str, fl
     delays: dict[str, float] = {}
     warnings: list[str] = []
     for mt, tp in site.by_mt_id().items():
-        logged = sorted(float(v) for v in df.loc[df["MT_ID"] == mt, "tat"].dropna().round(6).unique())
+        logged = sorted(
+            float(v)
+            for v in df.loc[df["MT_ID"] == mt, "tat"].dropna().round(6).unique()
+        )
         if tp.tat is not None:
             delays[tp.pxp_id] = tp.tat
             if any(abs(v - tp.tat) > 1e-6 for v in logged):
-                warnings.append(f"{tp.pxp_id}: logged TAT {logged} s differs from metadata {tp.tat} s; using metadata")
+                warnings.append(
+                    f"{tp.pxp_id}: logged TAT {logged} s differs from metadata {tp.tat} s; using metadata"
+                )
         elif len(logged) == 1:
             delays[tp.pxp_id] = float(logged[0])
-            warnings.append(f"{tp.pxp_id}: no metadata TAT for the window; using logged {logged[0]} s")
+            warnings.append(
+                f"{tp.pxp_id}: no metadata TAT for the window; using logged {logged[0]} s"
+            )
         elif logged:
-            raise ValueError(f"{tp.pxp_id} ({mt}): no metadata TAT and logged TAT changes within the window: {logged} s")
+            raise ValueError(
+                f"{tp.pxp_id} ({mt}): no metadata TAT and logged TAT changes within the window: {logged} s"
+            )
         else:
-            raise ValueError(f"{tp.pxp_id} ({mt}): no metadata TAT and no replies in the window")
+            raise ValueError(
+                f"{tp.pxp_id} ({mt}): no metadata TAT and no replies in the window"
+            )
     return delays, warnings
 
 
@@ -281,12 +306,20 @@ def write_pxp_tt(df: pd.DataFrame, site: PosfilterSite, path: Path) -> tuple[int
     by_mt = site.by_mt_id()
     unknown = sorted(set(df["MT_ID"]) - set(by_mt))
     if unknown:
-        raise ValueError(f"replies from transponders not in the site metadata window: {unknown}")
+        raise ValueError(
+            f"replies from transponders not in the site metadata window: {unknown}"
+        )
 
     cols = [tp.pxp_id for tp in site.transponders]
     tt_us = np.rint((df["TravelTime"] - site.trigger_delay) * 1e6).astype("int64")
     wide = (
-        pd.DataFrame({"T_transmit": df["T_transmit"], "pxp": df["MT_ID"].map(lambda m: by_mt[m].pxp_id), "tt": tt_us})
+        pd.DataFrame(
+            {
+                "T_transmit": df["T_transmit"],
+                "pxp": df["MT_ID"].map(lambda m: by_mt[m].pxp_id),
+                "tt": tt_us,
+            }
+        )
         .pivot_table(index="T_transmit", columns="pxp", values="tt", aggfunc="first")
         .reindex(columns=cols)
         .fillna(0)
@@ -332,19 +365,31 @@ def gnatss_config(
         "time_origin": site.start.strftime("%Y-%m-%d %H:%M:%S"),
         "array_center": {"lat": lat, "lon": lon, "alt": alt},
         "transponders": [
-            {"pxp_id": tp.pxp_id, "lat": tp.lat, "lon": tp.lon, "height": tp.height,
-             "internal_delay": internal_delays[tp.pxp_id]}
+            {
+                "pxp_id": tp.pxp_id,
+                "lat": tp.lat,
+                "lon": tp.lon,
+                "height": tp.height,
+                "internal_delay": internal_delays[tp.pxp_id],
+            }
             for tp in site.transponders
         ],  # fmt: skip
         "travel_times_correction": 0.0,
         "transducer_delay_time": 0.0,
         "posfilter": {
             "export": {"full": False},
-            "atd_offsets": {"forward": forward, "rightward": rightward, "downward": downward},
+            "atd_offsets": {
+                "forward": forward,
+                "rightward": rightward,
+                "downward": downward,
+            },
             "input_files": {
                 "novatel": {"path": str(out_dir / FILES["novatel"])},
                 "novatel_std": {"path": str(out_dir / FILES["novatel_std"])},
-                "gps_positions": {"path": str(out_dir / FILES["gps_positions"]), "format": "legacy"},
+                "gps_positions": {
+                    "path": str(out_dir / FILES["gps_positions"]),
+                    "format": "legacy",
+                },
                 "travel_times": {
                     "path": str(out_dir / FILES["travel_times"]),
                     "format": "legacy",
@@ -361,7 +406,9 @@ def gnatss_config(
             "gps_sigma_limit": solver.gps_sigma_limit,
             "distance_limit": solver.distance_limit,
             "harmonic_mean_start_depth": solver.harmonic_mean_start_depth,
-            "input_files": {"sound_speed": {"path": str(out_dir / FILES["sound_speed"])}},
+            "input_files": {
+                "sound_speed": {"path": str(out_dir / FILES["sound_speed"])}
+            },
         }
     return cfg
 
@@ -411,13 +458,19 @@ def export_posfilter(
     if position_sigmas is None:
         position_sigmas = "insstdev" if from_inspva else "logged"
     if position_sigmas not in ("logged", "insstdev"):
-        raise ValueError(f"position_sigmas must be 'logged' or 'insstdev', not {position_sigmas!r}")
+        raise ValueError(
+            f"position_sigmas must be 'logged' or 'insstdev', not {position_sigmas!r}"
+        )
     if from_inspva and position_sigmas == "logged":
-        raise ValueError(f"{positions} positions come from inspva, which logs no sigmas; use position_sigmas='insstdev'")
+        raise ValueError(
+            f"{positions} positions come from inspva, which logs no sigmas; use position_sigmas='insstdev'"
+        )
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     t0, t1 = site.start, site.end
-    s = ExportSummary(str(out.resolve()), site.site_id, site.survey, t0.isoformat(), t1.isoformat())
+    s = ExportSummary(
+        str(out.resolve()), site.site_id, site.survey, t0.isoformat(), t1.isoformat()
+    )
 
     def read(table, **kw):
         df = reader.read(table, scope, t0, t1, **kw)
@@ -429,14 +482,26 @@ def export_posfilter(
     at_pings = _file_types(pva["stream_edid"]) == positions
     inspva = pva[~at_pings]
     if inspva.empty:
-        raise ValueError(f"no inspva rows for {scope} in {t0} - {t1} outside the {positions} stream")
-    s.inspva_rows, s.inspva_good = len(inspva), write_inspvaa(inspva, out / FILES["novatel"])
+        raise ValueError(
+            f"no inspva rows for {scope} in {t0} - {t1} outside the {positions} stream"
+        )
+    s.inspva_rows, s.inspva_good = (
+        len(inspva),
+        write_inspvaa(inspva, out / FILES["novatel"]),
+    )
     insstdev = read("insstdev")
-    s.insstdev_rows, s.insstdev_good = len(insstdev), write_insstdeva(insstdev, out / FILES["novatel_std"])
+    s.insstdev_rows, s.insstdev_good = (
+        len(insstdev),
+        write_insstdeva(insstdev, out / FILES["novatel_std"]),
+    )
     if s.inspva_good == 0:
-        s.warnings.append("no INSPVA row has FINESTEERING and INS_SOLUTION_GOOD (statuses missing?)")
+        s.warnings.append(
+            "no INSPVA row has FINESTEERING and INS_SOLUTION_GOOD (statuses missing?)"
+        )
     elif s.inspva_good < s.inspva_rows:
-        s.warnings.append(f"{s.inspva_rows - s.inspva_good} INSPVA rows lack good time/INS status; GNATSS drops them")
+        s.warnings.append(
+            f"{s.inspva_rows - s.inspva_good} INSPVA rows lack good time/INS status; GNATSS drops them"
+        )
 
     if from_inspva:
         if not at_pings.any():
@@ -449,7 +514,9 @@ def export_posfilter(
     if position_sigmas == "insstdev":
         gps = insstdev_sigmas(gps, insstdev)
     s.gps_sigmas = position_sigmas
-    s.gps_rows, s.gps_dropped_no_sigma = write_gps_pos_freed(gps, out / FILES["gps_positions"])
+    s.gps_rows, s.gps_dropped_no_sigma = write_gps_pos_freed(
+        gps, out / FILES["gps_positions"]
+    )
 
     tt = read("travel_times")
     s.internal_delays, tat_warnings = internal_delays(tt, site)
@@ -466,12 +533,18 @@ def export_posfilter(
             latest = sv[sv["time"] == sv["time"].max()]
             if latest["stream_edid"].nunique() > 1:
                 latest = latest[latest["stream_edid"] == latest["stream_edid"].iloc[0]]
-                s.warnings.append("several sound speed profiles at the same time; exported the first stream")
+                s.warnings.append(
+                    "several sound speed profiles at the same time; exported the first stream"
+                )
             s.sound_speed_rows = write_sound_speed(latest, out / FILES["sound_speed"])
     if solver is not None and s.sound_speed_rows == 0:
-        raise ValueError(f"no sound speed profile for {scope} at or before {t1}; the solver needs one")
+        raise ValueError(
+            f"no sound speed profile for {scope} at or before {t1}; the solver needs one"
+        )
 
-    cfg = gnatss_config(site, scope, out, internal_delays=s.internal_delays, solver=solver)
+    cfg = gnatss_config(
+        site, scope, out, internal_delays=s.internal_delays, solver=solver
+    )
     (out / "config.yaml").write_text(json.dumps(cfg, indent=2) + "\n")
     (out / "summary.json").write_text(json.dumps(asdict(s), indent=2) + "\n")
     for w in s.warnings:

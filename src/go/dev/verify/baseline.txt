@@ -2,7 +2,6 @@ check	bad-log-source	ok
 check	build	ok
 check	definitions	ok
 check	export	ok
-check	files-to-iceberg	ok
 check	fixtures-yield	ok
 check	iceberg-build	ok
 check	ingest	ok
@@ -14,11 +13,15 @@ check	rinex	ok
 check	rinex-bad-log-source	ok
 check	rinex-iceberg	ok
 check	rinex-two-streams	ok
+count	attitude_ahrs	verify.VRFY.2026_A_0001.DFOP00.AHRS	132
+count	gnss_antenna_positions	verify.VRFY.2026_A_0001.DFOP00.GNSSINS	89
 count	gnss_observations	verify.VRFY.2026_A_0001.NOV770.RANGECMP5B	2578
 count	gnss_observations	verify.VRFY.2026_A_0001.NOV770.RANGECMP5B_1	2518
 count	gnssa_community_standard	verify.VRFY.2026_A_0001.DFOP00.INTG-RPLY	42
 count	inspva	verify.VRFY.2026_A_0001.DFOP00.INSPVAA	132
 count	travel_times	verify.VRFY.2026_A_0001.DFOP00.INTG-RPLY	43
+count-files	attitude_ahrs	verify.VRFY.2026_A_0001.DFOP00.AHRS	132
+count-files	gnss_antenna_positions	verify.VRFY.2026_A_0001.DFOP00.GNSSINS	89
 count-files	gnss_observations	verify.VRFY.2026_A_0001.NOV770.RANGECMP5B	2578
 count-files	gnss_observations	verify.VRFY.2026_A_0001.NOV770.RANGECMP5B_1	2518
 count-files	gnssa_community_standard	verify.VRFY.2026_A_0001.DFOP00.INTG-RPLY	42

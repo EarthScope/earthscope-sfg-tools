@@ -21,8 +21,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 )
 
 // yearRe finds the profile year in a file name: a 4-digit 19xx/20xx token
@@ -45,8 +46,8 @@ func ctdProfileTime(path string) (time.Time, error) {
 // ParseCTD parses the CTD profile at path into sound_speed rows (SoundSpeed,
 // CTDCTD). Lines that are not two numbers, or whose depth is above the
 // surface, are skipped and counted.
-func ParseCTD(path string) (parsed.ParseResults, error) {
-	res := parsed.New(path, earthscope.FileTypeCTD)
+func ParseCTD(path string) (fileparse.ParseResults, error) {
+	res := fileparse.NewParseResults(path, fileid.FileTypeCTD)
 	at, err := ctdProfileTime(path)
 	if err != nil {
 		return res, err
@@ -58,13 +59,13 @@ func ParseCTD(path string) (parsed.ParseResults, error) {
 	slog.Debug("parsed CTD", "file", filepath.Base(path), "rows", len(rs), "bad_lines", bad,
 		"time", at.Format(time.DateOnly))
 	for i := range rs {
-		rs[i].LogSource = earthscope.CTDCTD
+		rs[i].LogSource = fileid.CTDCTD
 	}
-	parsed.Add(&res, rs...)
+	fileparse.AddAll(&res, rs)
 	return res, nil
 }
 
-func readProfile(path string, at time.Time) (rs []earthscope.SoundSpeed, bad int, err error) {
+func readProfile(path string, at time.Time) (rs []schema.SoundSpeed, bad int, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -92,7 +93,7 @@ func readProfile(path string, at time.Time) (rs []earthscope.SoundSpeed, bad int
 		if depth == 0 {
 			depth = 0 // the surface line flips to -0
 		}
-		rs = append(rs, earthscope.SoundSpeed{Time: at, Depth: depth, Speed: s})
+		rs = append(rs, schema.SoundSpeed{Time: at, Depth: depth, Speed: s})
 	}
 	return rs, bad, sc.Err()
 }

@@ -12,6 +12,7 @@ package verify
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
@@ -24,25 +25,31 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/ipc"
 	"github.com/apache/arrow-go/v18/arrow/memory"
 	gnssrinex "gitlab.com/earthscope/gnsstools/codecs/rinex"
 	"gitlab.com/earthscope/gnsstools/core/gnss"
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/convert"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/nov770"
-	parseres "github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/registry"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/rinexqc"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/files"
@@ -61,7 +68,7 @@ const (
 	defaultRegion    = "us-east-2"
 )
 
-var scope = edid.Scope{Network: "verify", Station: "VRFY", Campaign: "2026_A_0001"}
+var scope = fileid.Scope{Network: "verify", Station: "VRFY", Campaign: "2026_A_0001"}
 
 // streamPrefix is the start of every stream_edid of scope.
 var streamPrefix = scope.Network + "." + scope.Station + "." + scope.Campaign + "."
@@ -108,15 +115,15 @@ func fixturePath(name string) string {
 	return filepath.Join("..", "..", "..", "..", "tests", "data", name)
 }
 
-// parsed is one parser's output on one fixture.
+// parsed is one table built from one fixture.
 type parsed struct {
 	fixture string
-	parser  fileparse.Parser
+	ref     schema.TableRef
 	rows    arrow.Table
 }
 
-// parseAll parses every fixture with every parser of its file type. Tables
-// are released when the test ends.
+// parseAll parses every fixture once and builds every table of its file
+// type. Tables are released when the test ends.
 func parseAll(t *testing.T) []parsed {
 	t.Helper()
 	var out []parsed
@@ -125,20 +132,25 @@ func parseAll(t *testing.T) []parsed {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("fixture: %v", err)
 		}
-		ps, err := fileparse.For(path)
+		ft, err := registry.For(path)
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		if len(ps) == 0 {
-			t.Fatalf("%s: no parsers for its file type", name)
+		refs := registry.Tables(ft)
+		if len(refs) == 0 {
+			t.Fatalf("%s: no tables for its file type", name)
 		}
-		for _, p := range ps {
-			rows, err := p.Parse(path, edid.AllLogSources, scope)
+		res, err := registry.Parsers[ft](path)
+		if err != nil {
+			t.Fatalf("%s: parsing: %v", name, err)
+		}
+		for _, ref := range refs {
+			rows, err := registry.Build(res, ref, fileid.AllLogSources, scope)
 			if err != nil {
-				t.Fatalf("%s: parsing %s: %v", name, p.Ref.Def.Name, err)
+				t.Fatalf("%s: building %s: %v", name, ref.Def.Name, err)
 			}
 			t.Cleanup(rows.Release)
-			out = append(out, parsed{fixture: path, parser: p, rows: rows})
+			out = append(out, parsed{fixture: path, ref: ref, rows: rows})
 		}
 	}
 	return out
@@ -173,13 +185,13 @@ func parsedCounts(t *testing.T, ps []parsed) counts {
 	for _, p := range ps {
 		m, err := streamCounts(p.rows)
 		if err != nil {
-			t.Fatalf("%s: %v", p.parser.Ref.Def.Name, err)
+			t.Fatalf("%s: %v", p.ref.Def.Name, err)
 		}
 		for s, n := range m {
-			if c[p.parser.Ref.Def.Name] == nil {
-				c[p.parser.Ref.Def.Name] = map[string]int64{}
+			if c[p.ref.Def.Name] == nil {
+				c[p.ref.Def.Name] = map[string]int64{}
 			}
-			c[p.parser.Ref.Def.Name][s] += n
+			c[p.ref.Def.Name][s] += n
 		}
 	}
 	return c
@@ -255,15 +267,15 @@ func TestFixturesYield(t *testing.T) {
 		}
 		return n
 	}
-	if rowsOf(earthscope.FileTypeDFOP00) == 0 {
+	if rowsOf(string(fileid.FileTypeDFOP00)) == 0 {
 		t.Error("DFOP00 fixture gave no rows")
 	}
-	if rowsOf(earthscope.FileTypeNOV770) == 0 {
+	if rowsOf(string(fileid.FileTypeNOV770)) == 0 {
 		t.Error("NOV770 fixture gave no rows")
 	}
 	// Every record of the NOV000 fixture predates a time fix and is skipped
 	// by design; it must still parse without error (parseAll checks).
-	if n := rowsOf(earthscope.FileTypeNOV000); n != 0 {
+	if n := rowsOf(string(fileid.FileTypeNOV000)); n != 0 {
 		t.Errorf("NOV000 fixture gave %d rows, want 0", n)
 	}
 }
@@ -311,8 +323,12 @@ func TestIcebergGlue(t *testing.T) {
 		t.Fatalf("SFG_DEV_WAREHOUSE %q is a bucket root; want a prefix such as %s", warehouse, defaultWarehouse)
 	}
 	testIceberg(t, devPrefix, func(ctx context.Context, opts ...iceberg.Option) (*iceberg.Iceberg, error) {
-		return iceberg.NewGlue(ctx, warehouse, earthscope.SFG,
-			append([]iceberg.Option{iceberg.Region(region), iceberg.DatabasePrefix(devPrefix)}, opts...)...)
+		cfg := iceberg.GlueConfig(warehouse).WithRegion(region)
+		cfg.Databases = map[string]iceberg.Database{}
+		for _, db := range earthscope.SFG.Databases {
+			cfg.Databases[db.Name] = iceberg.Database{Namespace: devPrefix + db.Name}
+		}
+		return iceberg.New(ctx, cfg, earthscope.SFG, opts...)
 	})
 }
 
@@ -321,7 +337,7 @@ func TestIcebergGlue(t *testing.T) {
 // Reader to CSV Writer), and checks the counts, idempotence and the recorded
 // source hashes. open connects to the catalog under test; each convert.Run
 // closes its Writer, so each run opens its own. The protection against
-// touching production is the opener passing DatabasePrefix(dev_); every
+// touching production is the opener mapping every database to its dev_ namespace; every
 // database's namespace is also checked to start with prefix, right after
 // Build, as a second line of defence.
 func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceberg.Option) (*iceberg.Iceberg, error)) {
@@ -351,7 +367,7 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 			w.Close()
 			t.Fatalf("catalog uses namespace %q, want a %s* database", ns, prefix)
 		}
-		res, err := convert.Run(ctx, rdr, w, sel)
+		res, err := convert.Run(ctx, rdr, iceberg.NewAdapter(w, earthscope.SFG), sel)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -371,7 +387,8 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, err := convert.Run(ctx, r, w, storage.Selection{Scope: scope, Tables: earthscope.GNSSA_L0.Refs()})
+		res, err := convert.Run(ctx, iceberg.NewAdapter(r, earthscope.SFG), w,
+			storage.Selection{Scope: scope, Tables: earthscope.GNSSA_L0.Refs()})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,7 +422,7 @@ func testIceberg(t *testing.T, prefix string, open func(context.Context, ...iceb
 		if err != nil {
 			t.Fatal(err)
 		}
-		last[p.parser.Ref.Def.Name] = src.SHA256
+		last[p.ref.Def.Name] = src.SHA256
 	}
 	if len(last) == 0 {
 		t.Fatal("no table was written")
@@ -592,8 +609,8 @@ func TestIcebergExportNoRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sel := storage.Selection{Scope: edid.Scope{Network: "nomatch"}, Tables: earthscope.GNSSA_L0.Refs()}
-	res, err := convert.Run(ctx, r, fw, sel)
+	sel := storage.Selection{Scope: fileid.Scope{Network: "nomatch"}, Tables: earthscope.GNSSA_L0.Refs()}
+	res, err := convert.Run(ctx, iceberg.NewAdapter(r, earthscope.SFG), fw, sel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -650,7 +667,7 @@ func TestFilesToIceberg(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err = convert.Run(ctx, fr, iw, storage.Selection{Scope: scope})
+			res, err = convert.Run(ctx, fr, iceberg.NewAdapter(iw, earthscope.SFG), storage.Selection{Scope: scope})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -688,7 +705,8 @@ func TestFilesToIceberg(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			res, err = convert.Run(ctx, ir, cw, storage.Selection{Scope: scope, Tables: earthscope.GNSSA_L0.Refs()})
+			res, err = convert.Run(ctx, iceberg.NewAdapter(ir, earthscope.SFG), cw,
+				storage.Selection{Scope: scope, Tables: earthscope.GNSSA_L0.Refs()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -753,19 +771,19 @@ func TestFilesReaderSelection(t *testing.T) {
 	}
 	obs := mustRef(t, "gnss_observations")
 	one := storage.Selection{Scope: scope, Tables: append([]schema.TableRef(nil), obs),
-		LogSources: []edid.LogSource{{FileType: "NOV770", Name: "RANGECMP5B_1"}}, Columns: []string{schema.StreamEDID}}
+		LogSources: []fileid.LogSource{{FileType: "NOV770", LogType: "RANGECMP5B_1"}}, Columns: []string{schema.StreamEDID}}
 	if n, c := read(one); n != 2518 || c != 1 {
 		t.Errorf("RANGECMP5B_1: %d rows, %d columns; want 2518 rows, 1 column", n, c)
 	}
-	if n, _ := read(storage.Selection{Scope: edid.Scope{Network: "other"}}); n != 0 {
+	if n, _ := read(storage.Selection{Scope: fileid.Scope{Network: "other"}}); n != 0 {
 		t.Errorf("a scope that matches nothing read %d rows", n)
 	}
 }
 
 // nov770Streams are the two NOV770 antenna streams of the fixture.
-var nov770Streams = []edid.LogSource{
-	{FileType: earthscope.FileTypeNOV770, Name: "RANGECMP5B"},
-	{FileType: earthscope.FileTypeNOV770, Name: "RANGECMP5B_1"},
+var nov770Streams = []fileid.LogSource{
+	{FileType: fileid.FileTypeNOV770, LogType: "RANGECMP5B"},
+	{FileType: fileid.FileTypeNOV770, LogType: "RANGECMP5B_1"},
 }
 
 // TestRINEXEpochsRoundTrip: the NOV770 fixture's epochs, flattened by
@@ -775,16 +793,16 @@ var nov770Streams = []edid.LogSource{
 // as zero; only the loss-of-lock, half-cycle and BOC flags are stored).
 func TestRINEXEpochsRoundTrip(t *testing.T) {
 	for _, ls := range nov770Streams {
-		t.Run(ls.Name, func(t *testing.T) {
+		t.Run(string(ls.LogType), func(t *testing.T) {
 			res, err := nov770.Parse(fixturePath(fixtures[0]))
 			if err != nil {
 				t.Fatal(err)
 			}
-			rows := parseres.Rows[earthscope.GNSSObs](res, ls)
+			rows := fileparse.Rows[schema.GNSSObs](res, ls)
 			if len(rows) == 0 {
 				t.Fatalf("%s: the fixture parsed to no rows", ls)
 			}
-			tbl, err := earthscope.GNSSObsTable.Build(rows, scope)
+			tbl, err := schema.GNSSObsTable.Build(rows, scope)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -793,7 +811,7 @@ func TestRINEXEpochsRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := edid.Stream(scope, ls); stream != want {
+			if want := fileid.NewStream(scope, ls).String(); stream != want {
 				t.Errorf("stream %q, want %q", stream, want)
 			}
 
@@ -933,7 +951,7 @@ func ingestNOV770(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := convert.Run(ctx, rdr, w, storage.Selection{Scope: scope})
+	res, err := convert.Run(ctx, rdr, iceberg.NewAdapter(w, earthscope.SFG), storage.Selection{Scope: scope})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -945,10 +963,10 @@ func ingestNOV770(t *testing.T) string {
 
 // obsSelection selects the gnss_observations of scope, and of ls if it is
 // not all log sources.
-func obsSelection(ls edid.LogSource) storage.Selection {
+func obsSelection(ls fileid.LogSource) storage.Selection {
 	sel := storage.Selection{Scope: scope, Tables: append([]schema.TableRef(nil), earthscope.L0GNSSObs)}
 	if !ls.IsAll() {
-		sel.LogSources = []edid.LogSource{ls}
+		sel.LogSources = []fileid.LogSource{ls}
 	}
 	return sel
 }
@@ -960,14 +978,14 @@ func TestRINEXRawAndIcebergMatch(t *testing.T) {
 	ctx := context.Background()
 	warehouse := ingestNOV770(t)
 	for _, ls := range nov770Streams {
-		t.Run(ls.Name, func(t *testing.T) {
+		t.Run(string(ls.LogType), func(t *testing.T) {
 			rawDir, icebergDir := t.TempDir(), t.TempDir()
 
-			rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(ls.FileType), raw.AsGiven())
+			rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(string(ls.FileType)), raw.AsGiven())
 			if err != nil {
 				t.Fatal(err)
 			}
-			w := rinex.NewWriter(rawDir, rinexSettings(t), 0)
+			w := rinex.NewWriter(rawDir, rinexSettings(t), 0, "")
 			res, err := convert.Run(ctx, rdr, w, obsSelection(ls))
 			if err != nil {
 				t.Fatal(err)
@@ -984,8 +1002,8 @@ func TestRINEXRawAndIcebergMatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ir.Close()
-			iw := rinex.NewWriter(icebergDir, rinexSettings(t), 0)
-			res, err = convert.Run(ctx, ir, iw, obsSelection(ls))
+			iw := rinex.NewWriter(icebergDir, rinexSettings(t), 0, "")
+			res, err = convert.Run(ctx, iceberg.NewAdapter(ir, earthscope.SFG), iw, obsSelection(ls))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1024,7 +1042,7 @@ func TestRINEXTwoStreams(t *testing.T) {
 	warehouse := ingestNOV770(t)
 	open := map[string]func() storage.Reader{
 		"raw": func() storage.Reader {
-			rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(earthscope.FileTypeNOV770), raw.AsGiven())
+			rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(string(fileid.FileTypeNOV770)), raw.AsGiven())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1036,27 +1054,30 @@ func TestRINEXTwoStreams(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { ir.Close() })
-			return ir
+			return iceberg.NewAdapter(ir, earthscope.SFG)
 		},
 	}
 	for name, mk := range open {
 		t.Run(name, func(t *testing.T) {
 			out := filepath.Join(t.TempDir(), "rinex")
-			w := rinex.NewWriter(out, rinexSettings(t), 0)
-			res, err := convert.Run(ctx, mk(), w, obsSelection(edid.AllLogSources))
+			w := rinex.NewWriter(out, rinexSettings(t), 0, "")
+			res, err := convert.Run(ctx, mk(), w, obsSelection(fileid.AllLogSources))
 			if err != nil {
 				t.Fatal(err)
 			}
-			conflict := w.Conflict()
-			if !errors.Is(conflict, rinex.ErrMultipleStreams) {
-				t.Fatalf("conflict %v, want rinex.ErrMultipleStreams", conflict)
+			if code := convert.ExitCode(res, err); code != convert.ExitUsage {
+				t.Fatalf("exit code %d, want %d (usage); errors %+v", code, convert.ExitUsage, res.Errors)
+			}
+			conflict := res.Errors[0]
+			if conflict.Stage != "usage" || !strings.Contains(conflict.Message, rinex.ErrMultipleStreams.Error()) {
+				t.Fatalf("first error %+v, want a usage error of rinex.ErrMultipleStreams", conflict)
 			}
 			for _, ls := range nov770Streams {
-				if want := edid.Stream(scope, ls); !strings.Contains(conflict.Error(), want) {
-					t.Errorf("conflict %q does not name %s", conflict, want)
+				if want := fileid.NewStream(scope, ls).String(); !strings.Contains(conflict.Message, want) {
+					t.Errorf("conflict %q does not name %s", conflict.Message, want)
 				}
 			}
-			if len(res.Outputs) != 0 || len(w.Outputs()) != 0 {
+			if len(res.Outputs) != 0 {
 				t.Errorf("outputs %+v, want none", res.Outputs)
 			}
 			if entries, err := os.ReadDir(out); err == nil && len(entries) > 0 {
@@ -1082,7 +1103,7 @@ func fixtureSHAs(t *testing.T) map[string][]string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		name := p.parser.Ref.Def.Name
+		name := p.ref.Def.Name
 		if !slices.Contains(out[name], src.SHA256) {
 			out[name] = append(out[name], src.SHA256)
 		}
@@ -1136,11 +1157,11 @@ func checkCSVRINEX(t *testing.T, warehouse string) {
 	ctx := context.Background()
 	ls := nov770Streams[0]
 	rawDir, csvDir := t.TempDir(), t.TempDir()
-	rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(ls.FileType), raw.AsGiven())
+	rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(string(ls.FileType)), raw.AsGiven())
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := convert.Run(ctx, rdr, rinex.NewWriter(rawDir, rinexSettings(t), 0), obsSelection(ls))
+	res, err := convert.Run(ctx, rdr, rinex.NewWriter(rawDir, rinexSettings(t), 0, ""), obsSelection(ls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1152,7 +1173,8 @@ func checkCSVRINEX(t *testing.T, warehouse string) {
 		t.Fatal(err)
 	}
 	defer ir.Close()
-	res, err = convert.Run(ctx, ir, rinex.NewWriter(csvDir, rinexSettings(t), 0), obsSelection(ls))
+	res, err = convert.Run(ctx, iceberg.NewAdapter(ir, earthscope.SFG), rinex.NewWriter(csvDir, rinexSettings(t), 0, ""),
+		obsSelection(ls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1227,7 +1249,7 @@ func TestReplaceRejectsInsaneTime(t *testing.T) {
 
 	var parsedRows arrow.Table
 	for _, p := range parseAll(t) {
-		if p.parser.Ref.Def.Name == earthscope.L0GNSSObs.Def.Name && p.rows.NumRows() > 0 {
+		if p.ref.Def.Name == earthscope.L0GNSSObs.Def.Name && p.rows.NumRows() > 0 {
 			parsedRows = p.rows
 			break
 		}
@@ -1244,7 +1266,8 @@ func TestReplaceRejectsInsaneTime(t *testing.T) {
 				stream = s
 			}
 		}
-		_, err = ice.Write(ctx, storage.Batch{Ref: earthscope.L0GNSSObs, Table: rows})
+		err = iceberg.NewAdapter(ice, earthscope.SFG).Write(
+			ctx, storage.Batch{Ref: earthscope.L0GNSSObs, Table: rows})
 		rows.Release()
 		if err == nil {
 			t.Fatalf("Write with %s = %v succeeded; want an error", col, time.UnixMicro(int64(bad)).UTC())
@@ -1316,7 +1339,7 @@ func TestWarehouseGuardLocal(t *testing.T) {
 	if err == nil {
 		t.Fatal("building through warehouse B, whose tables are in A, succeeded; want the guard's error")
 	}
-	for _, want := range []string{"outside the warehouse", b, "--database-prefix"} {
+	for _, want := range []string{"outside the warehouse", b, "databases:"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
@@ -1511,19 +1534,28 @@ func TestDefineRejects(t *testing.T) {
 	}
 }
 
-// digestLines parses path with every parser of its file type and returns the
-// golden lines (see TestTableDigests). A file of no known type gives none.
+// digestLines parses path once, builds every table of its file type and
+// returns the golden lines (see TestTableDigests). A file of no known type
+// gives none.
 func digestLines(t *testing.T, path string) []string {
 	t.Helper()
 	base := filepath.Base(path)
 	var out []string
-	parsers, err := fileparse.For(path)
-	if err != nil && !errors.Is(err, fileparse.ErrUnknownFileType) {
+	ft, err := registry.For(path)
+	if errors.Is(err, registry.ErrUnknownFileType) {
+		return nil
+	}
+	if err != nil {
 		t.Fatalf("%s: %v", base, err)
 	}
-	for _, p := range parsers {
-		table := p.Ref.Def.Name
-		rows, err := p.Parse(path, edid.AllLogSources, scope)
+	res, parseErr := registry.Parsers[ft](path)
+	for _, ref := range registry.Tables(ft) {
+		table := ref.Def.Name
+		var rows arrow.Table
+		err := parseErr
+		if err == nil {
+			rows, err = registry.Build(res, ref, fileid.AllLogSources, scope)
+		}
 		if err != nil {
 			msg := strings.ReplaceAll(err.Error(), path, base)
 			msg = strings.ReplaceAll(msg, filepath.Dir(path)+string(filepath.Separator), "")
@@ -1669,19 +1701,18 @@ func testTableDigestsSample(t *testing.T) {
 	compareGolden(t, "digests_sample.golden", strings.Join(lines, "\n")+"\n")
 }
 
-// TestRinexQCGolden: `sfg rnxqc` on the RINEX file written for the NOV770
-// RANGECMP5B stream of the fixture prints dev/verify/rnxqc.golden. The
-// temporary directory in the "Reading" and "Report saved" lines is replaced
-// by "<DIR>".
+// TestRinexQCGolden: the text report `sfg rinex qc --report-format text`
+// writes for the RINEX file of the fixture's NOV770 RANGECMP5B stream is
+// dev/verify/rnxqc.golden, and nothing is printed on standard output.
 func TestRinexQCGolden(t *testing.T) {
 	ctx := context.Background()
 	ls := nov770Streams[0]
 	rnxDir := t.TempDir()
-	rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(ls.FileType), raw.AsGiven())
+	rdr, err := raw.NewReader([]string{fixturePath(fixtures[0])}, raw.Types(string(ls.FileType)), raw.AsGiven())
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, err := convert.Run(ctx, rdr, rinex.NewWriter(rnxDir, rinexSettings(t), 0), obsSelection(ls))
+	res, err := convert.Run(ctx, rdr, rinex.NewWriter(rnxDir, rinexSettings(t), 0, ""), obsSelection(ls))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1693,30 +1724,24 @@ func TestRinexQCGolden(t *testing.T) {
 		t.Fatalf("RINEX files %v (%v), want exactly one", paths, err)
 	}
 
-	bin := filepath.Join(t.TempDir(), "sfg")
-	build := exec.Command("go", "build", "-o", bin, "./cmd/sfg")
-	build.Dir = filepath.Join("..", "..")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("building sfg: %v\n%s", err, out)
+	out, code := runSfg(t, "rinex", "qc", "--report-format", "text", paths[0])
+	if code != convert.ExitOK || len(out) != 0 {
+		t.Fatalf("sfg rinex qc: exit %d, %d bytes on standard output; want 0 and none", code, len(out))
 	}
-	cmd := exec.Command(bin, "rnxqc", paths[0])
-	var stdout, stderr strings.Builder
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
-		t.Fatalf("sfg rnxqc: %v\n%s", err, stderr.String())
+	got, err := os.ReadFile(strings.TrimSuffix(paths[0], ".rnx") + ".qc.txt")
+	if err != nil {
+		t.Fatal(err)
 	}
-	got := strings.ReplaceAll(stdout.String(), rnxDir, "<DIR>")
-	compareGolden(t, "rnxqc.golden", got)
+	compareGolden(t, "rnxqc.golden", string(got))
 }
 
 // TestLayerImports enforces the layer rules of ARCHITECTURE.md on the
 // packages' real imports (go list), each rule reported on its own.
 func TestLayerImports(t *testing.T) {
 	const (
-		mod            = "github.com/EarthScope/earthscope-sfg-tools/src/go/"
-		pkgs           = mod + "pkg/"
-		iceberg        = pkgs + "storage/iceberg"
-		icebergCatalog = iceberg + "/internal/catalog"
+		mod     = "github.com/EarthScope/earthscope-sfg-tools/src/go/"
+		pkgs    = mod + "pkg/"
+		iceberg = pkgs + "storage/iceberg"
 	)
 	cmd := exec.Command("go", "list", "-f", "{{.ImportPath}} {{join .Imports \" \"}}", "./...")
 	cmd.Dir = filepath.Join("..", "..")
@@ -1766,7 +1791,7 @@ func TestLayerImports(t *testing.T) {
 	forbid("earthscope stays declarations",
 		func(p string) bool { return p == pkgs+"earthscope" },
 		func(i string) bool {
-			return anyUnder(i, pkgs+"storage", pkgs+"fileparse", pkgs+"convert", icebergCatalog) || isIcebergGo(i)
+			return anyUnder(i, pkgs+"storage", pkgs+"fileparse", pkgs+"convert") || isIcebergGo(i)
 		})
 	forbid("format packages return rows, not Arrow or storage",
 		func(p string) bool { return strings.HasPrefix(p, pkgs+"fileparse/") },
@@ -1782,4 +1807,703 @@ func TestLayerImports(t *testing.T) {
 		func(i string) bool {
 			return anyUnder(i, pkgs+"storage/raw", pkgs+"storage/files", pkgs+"storage/rinex", iceberg, pkgs+"fileparse", pkgs+"earthscope")
 		})
+}
+
+var (
+	sfgOnce sync.Once
+	sfgPath string
+	sfgErr  error
+)
+
+// sfgBinary builds ./cmd/sfg once per test run and returns its path.
+func sfgBinary(t *testing.T) string {
+	t.Helper()
+	sfgOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "sfg-verify-")
+		if err != nil {
+			sfgErr = err
+			return
+		}
+		sfgPath = filepath.Join(dir, "sfg")
+		build := exec.Command("go", "build", "-o", sfgPath, "./cmd/sfg")
+		build.Dir = filepath.Join("..", "..")
+		if out, err := build.CombinedOutput(); err != nil {
+			sfgErr = fmt.Errorf("building sfg: %v\n%s", err, out)
+		}
+	})
+	if sfgErr != nil {
+		t.Fatal(sfgErr)
+	}
+	return sfgPath
+}
+
+// runSfg runs sfg args, returning its standard output and exit code; it
+// fails the test on anything but an exit status.
+func runSfg(t *testing.T, args ...string) ([]byte, int) {
+	t.Helper()
+	return runSfgIn(t, nil, args...)
+}
+
+// runSfgIn is runSfg with stdin on sfg's standard input.
+func runSfgIn(t *testing.T, stdin []byte, args ...string) ([]byte, int) {
+	t.Helper()
+	cmd := exec.Command(sfgBinary(t), args...)
+	cmd.Stdin = strings.NewReader(string(stdin))
+	cmd.Env = append(os.Environ(), "SFG_CONFIG=")
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return []byte(stdout.String()), 0
+	case errors.As(err, &exit):
+		t.Logf("sfg %s: exit %d\n%s", strings.Join(args, " "), exit.ExitCode(), stderr.String())
+		return []byte(stdout.String()), exit.ExitCode()
+	default:
+		t.Fatalf("sfg %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+		return nil, 0
+	}
+}
+
+// readStream decodes one Arrow IPC stream.
+func readStream(t *testing.T, b []byte) (*arrow.Schema, int64) {
+	t.Helper()
+	r, err := ipc.NewReader(strings.NewReader(string(b)))
+	if err != nil {
+		t.Fatalf("reading the Arrow stream: %v", err)
+	}
+	defer r.Release()
+	var rows int64
+	for r.Next() {
+		rows += r.RecordBatch().NumRows()
+	}
+	if err := r.Err(); err != nil {
+		t.Fatalf("reading the Arrow stream: %v", err)
+	}
+	return r.Schema(), rows
+}
+
+func fieldNames(s *arrow.Schema) []string {
+	names := make([]string, s.NumFields())
+	for i, f := range s.Fields() {
+		names[i] = f.Name
+	}
+	return names
+}
+
+// localCatalog writes an SFG catalog configuration whose default catalog,
+// "local", is the local warehouse at dir, and returns its path.
+func localCatalog(t *testing.T, dir string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "sfg.yaml")
+	yaml := "default: local\ncatalogs:\n  local:\n    type: local\n    warehouse: " + dir + "\n"
+	if err := os.WriteFile(path, []byte(yaml), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+var scopeArg = scope.Network + "/" + scope.Station + "/" + scope.Campaign
+
+// TestRawToArrowStream: parse --stdout sends one table's rows as an Arrow
+// IPC stream on stdout, the baseline's rows for the DFOP00 fixture, and the
+// table's schema with no rows for the NOV000 cold start.
+func TestRawToArrowStream(t *testing.T) {
+	result := filepath.Join(t.TempDir(), "result.json")
+	stream := func(fixture, ft, table string) ([]byte, int) {
+		return runSfg(t, "parse", "--file-type", ft, "--table", table, "--stdout",
+			"--scope", scopeArg, "--result", result, fixturePath(fixture))
+	}
+
+	out, code := stream("test_gcc1_20250822_DFOP00.raw", "DFOP00", "inspva")
+	if code != convert.ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	_, rows := readStream(t, out)
+	var want int64
+	for edid, n := range baselineCounts(t)["inspva"] {
+		if strings.Contains(edid, ".DFOP00.") {
+			want += n
+		}
+	}
+	if rows != want || want == 0 {
+		t.Errorf("DFOP00 inspva stream: %d rows, want the baseline's %d", rows, want)
+	}
+
+	out, code = stream("test_gcc1_20250821_205746_00062_NOV000.bin", "NOV000", "inspva")
+	if code != convert.ExitOK {
+		t.Fatalf("empty table: exit %d", code)
+	}
+	got, rows := readStream(t, out)
+	full, err := earthscope.L0INSPVA.Def.ArrowSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 || !slices.Equal(fieldNames(got), fieldNames(full)) {
+		t.Errorf("empty table: %d rows, columns %v; want 0 rows and %v", rows, fieldNames(got), fieldNames(full))
+	}
+}
+
+// TestArrowStreamUsage: --stdout takes exactly one table and no file
+// options, and the Result can't share standard output with the stream.
+func TestArrowStreamUsage(t *testing.T) {
+	base := []string{"parse", "--stdout", "--scope", scopeArg, fixturePath("test_gcc1_20250822_DFOP00.raw")}
+	if _, code := runSfg(t, base...); code != convert.ExitUsage {
+		t.Errorf("several tables to one stream: exit %d, want %d", code, convert.ExitUsage)
+	}
+	if _, code := runSfg(t, append(base, "--table", "inspva", "--result", "-")...); code != convert.ExitUsage {
+		t.Errorf("--result - with --stdout: exit %d, want %d", code, convert.ExitUsage)
+	}
+	if _, code := runSfg(t, append(base, "--table", "inspva", "--out-dir", t.TempDir())...); code != convert.ExitUsage {
+		t.Errorf("--stdout with --out-dir: exit %d, want %d", code, convert.ExitUsage)
+	}
+}
+
+// TestExportStdoutNoRows: export --stdout of a scope that matches nothing
+// succeeds and sends the table's schema without rows.
+func TestExportStdoutNoRows(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	w, err := iceberg.NewLocal(ctx, dir, earthscope.SFG, iceberg.Create())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	out, code := runSfg(t, "export", "--config", localCatalog(t, dir), "--database", "gnssa_l0",
+		"--scope", "nomatch", "--table", "inspva", "--columns", "stream_edid,time", "--stdout")
+	if code != convert.ExitOK {
+		t.Fatalf("exit %d", code)
+	}
+	got, rows := readStream(t, out)
+	if rows != 0 || !slices.Equal(fieldNames(got), []string{"stream_edid", "time"}) {
+		t.Errorf("%d rows, columns %v; want 0 rows and [stream_edid time]", rows, fieldNames(got))
+	}
+}
+
+// TestIngestStdin: an Arrow stream on standard input is written into one
+// table above Level 0, a second run replaces it, and a stream of another
+// table's schema is a usage error that writes nothing.
+func TestIngestStdin(t *testing.T) {
+	stream := func(table string) []byte {
+		out, code := runSfg(t, "parse", "--file-type", "DFOP00", "--table", table, "--stdout",
+			"--scope", scopeArg, fixturePath("test_gcc1_20250822_DFOP00.raw"))
+		if code != convert.ExitOK {
+			t.Fatalf("streaming %s: exit %d", table, code)
+		}
+		return out
+	}
+	rows := stream("gnssa_community_standard")
+	_, want := readStream(t, rows)
+	if want == 0 {
+		t.Fatal("the fixture gave no gnssa_community_standard rows")
+	}
+	cfg := localCatalog(t, t.TempDir())
+	ingest := func(in []byte, sc string, extra ...string) int {
+		_, code := runSfgIn(t, in, append([]string{"ingest", "--config", cfg, "--catalog", "local:gnssa_l2:gnssa_community_standard",
+			"--scope", sc, "--stdin"}, extra...)...)
+		return code
+	}
+	exported := func() int64 {
+		out, code := runSfg(t, "export", "--config", cfg, "--database", "gnssa_l2",
+			"--scope", scopeArg, "--table", "gnssa_community_standard", "--stdout")
+		if code != convert.ExitOK {
+			t.Fatalf("export: exit %d", code)
+		}
+		_, n := readStream(t, out)
+		return n
+	}
+
+	if code := ingest(stream("inspva"), scopeArg); code != convert.ExitUsage {
+		t.Errorf("another table's schema: exit %d, want %d", code, convert.ExitUsage)
+	}
+	if code := ingest([]byte("not arrow"), scopeArg); code != convert.ExitUsage {
+		t.Errorf("not an Arrow stream: exit %d, want %d", code, convert.ExitUsage)
+	}
+	if code := ingest(rows, scopeArg, fixturePath("test_gcc1_20250822_DFOP00.raw")); code != convert.ExitUsage {
+		t.Errorf("--stdin with a file: exit %d, want %d", code, convert.ExitUsage)
+	}
+	for run := 1; run <= 2; run++ {
+		if code := ingest(rows, scopeArg); code != convert.ExitOK {
+			t.Fatalf("run %d: exit %d", run, code)
+		}
+		if got := exported(); got != want {
+			t.Errorf("run %d: %d rows in the table, want %d", run, got, want)
+		}
+	}
+	if code := ingest(rows, "other/VRFY/2026_A_0001"); code != convert.ExitFatal {
+		t.Errorf("rows of another scope: exit %d, want %d", code, convert.ExitFatal)
+	}
+}
+
+// resultOf runs sfg with --result and returns the Result it wrote, checked
+// against the exit code.
+func resultOf(t *testing.T, args ...string) convert.Result {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "result.json")
+	_, code := runSfg(t, append(args, "--result", path)...)
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("sfg %s wrote no result: %v", strings.Join(args, " "), err)
+	}
+	var res convert.Result
+	if err := json.Unmarshal(b, &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.ExitCode != code || res.Schema != convert.ResultSchema || res.ElapsedMS < 0 {
+		t.Errorf("sfg %s: result exit_code %d schema %d elapsed_ms %d, exit code %d",
+			strings.Join(args, " "), res.ExitCode, res.Schema, res.ElapsedMS, code)
+	}
+	return res
+}
+
+// TestResultRecord: every working command writes a Result with --result,
+// holding its long-form command line, status, exit code and elapsed time,
+// whether the run succeeds, fails or is stated wrongly.
+func TestResultRecord(t *testing.T) {
+	dir := t.TempDir()
+	run := func(args ...string) convert.Result { t.Helper(); return resultOf(t, args...) }
+	cfg := localCatalog(t, filepath.Join(dir, "wh"))
+	fixture := fixturePath("test_gcc1_20250822_DFOP00.raw")
+
+	// Shorthands are taken; the command recorded is the long form.
+	res := run("ingest", "--config", cfg, "--catalog", "local:gnssa_l0:inspva", "--scope", scopeArg, "--nprocs", "2", fixture)
+	want := "sfg ingest --config " + cfg + " --catalog local --database gnssa_l0 --scope " + scopeArg + " --table inspva --workers 2 " + fixture
+	if res.Status != convert.StatusOK || res.Command != want {
+		t.Errorf("ingest: status %q, command\n %s\nwant\n %s", res.Status, res.Command, want)
+	}
+	if res = run("ingest", "--config", cfg, "--database", "gnssa_l2", "--scope", scopeArg, "--stdin"); res.Status != convert.StatusUsage {
+		t.Errorf("--stdin without a table: status %q, want %q", res.Status, convert.StatusUsage)
+	}
+	if res = run("ingest", "--config", cfg, "--database", "nope", "--scope", scopeArg, fixture); res.Status != convert.StatusUsage {
+		t.Errorf("a database the catalog lacks: status %q, want %q", res.Status, convert.StatusUsage)
+	}
+	if res = run("ingest", "--database", "gnssa_l0", "--scope", scopeArg, fixture); res.Status != convert.StatusUsage {
+		t.Errorf("no configuration: status %q, want %q", res.Status, convert.StatusUsage)
+	}
+	res = run("convert", "--to-crinex", filepath.Join(dir, "nope.rnx"))
+	if res.Status != convert.StatusFailed || len(res.Errors) != 1 || len(res.Inputs) != 1 || res.Inputs[0].Status != "failed" {
+		t.Errorf("convert of a missing file: status %q, errors %+v, inputs %+v", res.Status, res.Errors, res.Inputs)
+	}
+	res = run("rinex", "export", "--id", "NOV770.RANGECMP5B", "--settings", "rinex_settings.json",
+		"--prefix", "t1", "--dir", filepath.Join(dir, "rnx"), fixturePath(fixtures[0]))
+	if res.Status != convert.StatusOK || len(res.Outputs) != 1 || res.Outputs[0].Rows == 0 {
+		t.Fatalf("rinex export: status %q, outputs %+v, errors %+v", res.Status, res.Outputs, res.Errors)
+	}
+	rnx := res.Outputs[0].Path
+	if name := filepath.Base(rnx); !strings.HasPrefix(name, "t1_") || !strings.HasSuffix(name, "O.rnx") || filepath.Dir(rnx) != filepath.Join(dir, "rnx") {
+		t.Errorf("rinex export wrote %s; want t1_<RINEX 3 name> in the --out-dir", rnx)
+	}
+	if !strings.Contains(res.Command, "--file-prefix t1") || !strings.Contains(res.Command, "--log-source NOV770.RANGECMP5B") || !strings.Contains(res.Command, "--out-dir ") {
+		t.Errorf("rinex export: the command recorded is not the long form: %s", res.Command)
+	}
+	if res = run("rinex", "export", "--settings", "rinex_settings.json", "--out-dir", filepath.Join(dir, "rnx2"), fixturePath(fixtures[0])); res.Status != convert.StatusUsage {
+		t.Errorf("rinex export of several streams: status %q, want %q", res.Status, convert.StatusUsage)
+	}
+
+	// convert: beside the input with the extension swapped, and back.
+	crx := strings.TrimSuffix(rnx, ".rnx") + ".crx.gz"
+	if res = run("convert", "--to-crinex", "-z", rnx); res.Status != convert.StatusOK || len(res.Outputs) != 1 || res.Outputs[0].Path != crx || res.Outputs[0].Bytes == 0 {
+		t.Errorf("convert --to-crinex: status %q, outputs %+v", res.Status, res.Outputs)
+	}
+	back := filepath.Join(dir, "back", "b_"+filepath.Base(rnx))
+	if res = run("convert", "-d", "--out-dir", filepath.Join(dir, "back"), "--file-prefix", "b", crx); res.Status != convert.StatusOK || len(res.Outputs) != 1 || res.Outputs[0].Path != back {
+		t.Fatalf("convert --to-rinex: status %q, outputs %+v, want %s", res.Status, res.Outputs, back)
+	}
+	// Hatanaka drops each line's trailing blanks; nothing else may change.
+	trailing := regexp.MustCompile(`(?m) +$`)
+	a, _ := os.ReadFile(rnx)
+	b, _ := os.ReadFile(back)
+	if len(a) == 0 || !bytes.Equal(trailing.ReplaceAll(a, nil), trailing.ReplaceAll(b, nil)) {
+		t.Errorf("RINEX to CRINEX and back differs from the original (%d and %d bytes)", len(a), len(b))
+	}
+	if res = run("convert", "--to-crinex", rnx, filepath.Join(dir, "nope.rnx")); res.Status != convert.StatusPartial {
+		t.Errorf("convert with one missing file: status %q, want %q", res.Status, convert.StatusPartial)
+	}
+	// Without a direction it is told by the names, which --strict refuses.
+	if res = run("convert", "--strict", rnx); res.Status != convert.StatusUsage {
+		t.Errorf("convert without a direction under --strict: status %q, want %q", res.Status, convert.StatusUsage)
+	}
+	if res = run("convert", "--out-dir", filepath.Join(dir, "inferred"), rnx); res.Status != convert.StatusOK || len(res.Inferred) != 1 || res.Inferred[0].Flag != "--to-crinex" {
+		t.Errorf("convert without a direction: status %q, inferred %+v", res.Status, res.Inferred)
+	}
+
+	report := strings.TrimSuffix(rnx, ".rnx") + ".qc.json"
+	if res = run("rinex", "qc", rnx); res.Status != convert.StatusOK || len(res.Outputs) != 1 || res.Outputs[0].Path != report || len(res.QC) != 1 {
+		t.Errorf("rinex qc: status %q, outputs %+v, %d reports in the result", res.Status, res.Outputs, len(res.QC))
+	}
+}
+
+// TestRinexQCOutputs: rinex qc writes full reports, the rinex_qc rows as a
+// table file or an Arrow stream, and the same rows into a catalog's Level 1
+// database, from one check of each file; rinex export --qc does the same for
+// the files it writes, before compressing them.
+func TestRinexQCOutputs(t *testing.T) {
+	dir := t.TempDir()
+	cfg := localCatalog(t, filepath.Join(dir, "wh"))
+	ls := nov770Streams[0].String()
+	out := filepath.Join(dir, "rnx")
+
+	// rinex export: compressed RINEX, with its report, table file and catalog rows.
+	res := resultOf(t, "rinex", "export", "--config", cfg, "--log-source", ls, "--scope", scopeArg,
+		"--settings", "rinex_settings.json", "--hatanaka", "--gzip", "--qc=both,catalog", "--qc-database", "gnssa_l1",
+		"--out-dir", out, fixturePath(fixtures[0]))
+	if res.Status != convert.StatusOK || len(res.Outputs) != 4 || len(res.QC) != 1 {
+		t.Fatalf("rinex export --qc: status %q, outputs %+v, errors %+v", res.Status, res.Outputs, res.Errors)
+	}
+	crx, report, table, cat := res.Outputs[0], res.Outputs[1], res.Outputs[2], res.Outputs[3]
+	stem := strings.TrimSuffix(crx.Path, ".crx.gz")
+	if stem == crx.Path || report.Path != stem+".qc.json" || cat.Kind != "iceberg" || table.Rows == 0 || table.Rows != cat.Rows ||
+		!strings.HasPrefix(filepath.Base(table.Path), strings.ReplaceAll(scopeArg, "/", ".")+".rinex_qc.") {
+		t.Errorf("rinex export --qc wrote %+v", res.Outputs)
+	}
+	for _, o := range res.Outputs[:3] {
+		if info, err := os.Stat(o.Path); err != nil || info.Size() != o.Bytes || filepath.Dir(o.Path) != out {
+			t.Errorf("output %s: %v; want a file of %d bytes in %s", o.Path, err, o.Bytes, out)
+		}
+	}
+	if entries, _ := os.ReadDir(out); len(entries) != 3 {
+		t.Errorf("%d entries in %s, want the compressed RINEX, the report and the table (no .rnx left)", len(entries), out)
+	}
+	// A bare --qc is a report; table and catalog need the scope.
+	bare := resultOf(t, "rinex", "export", "--log-source", ls, "--settings", "rinex_settings.json", "--qc",
+		"--out-dir", filepath.Join(dir, "bare"), fixturePath(fixtures[0]))
+	if bare.Status != convert.StatusOK || len(bare.Outputs) != 2 || !strings.HasSuffix(bare.Outputs[0].Path, ".rnx") || !strings.HasSuffix(bare.Outputs[1].Path, ".qc.json") {
+		t.Fatalf("rinex export --qc: status %q, outputs %+v", bare.Status, bare.Outputs)
+	}
+	rnx := bare.Outputs[0].Path
+	for what, args := range map[string][]string{
+		"--qc=table without --scope": {"rinex", "export", "--log-source", ls, "--settings", "rinex_settings.json", "--qc=table", "--out-dir", filepath.Join(dir, "x"), fixturePath(fixtures[0])},
+		"--qc table (no =)":          {"rinex", "export", "--log-source", ls, "--settings", "rinex_settings.json", "--scope", scopeArg, "--out-dir", filepath.Join(dir, "x"), "--qc", "table", fixturePath(fixtures[0])},
+		"table without --log-source": {"rinex", "qc", "--output", "table", "--scope", scopeArg, "--out-dir", filepath.Join(dir, "x"), rnx},
+		"table without --scope":      {"rinex", "qc", "--output", "table", "--log-source", ls, "--out-dir", filepath.Join(dir, "x"), rnx},
+		"table without --out-dir":    {"rinex", "qc", "--output", "table", "--log-source", ls, "--scope", scopeArg, rnx},
+		"catalog into Level 0":       {"rinex", "qc", "--config", cfg, "--output", "catalog", "--database", "gnssa_l0", "--log-source", ls, "--scope", scopeArg, rnx},
+		"--stdout without table":     {"rinex", "qc", "--stdout", rnx},
+		"an unknown output":          {"rinex", "qc", "--output", "nope", rnx},
+	} {
+		if r := resultOf(t, args...); r.Status != convert.StatusUsage {
+			t.Errorf("%s: status %q, want %q", what, r.Status, convert.StatusUsage)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "x")); err == nil {
+		t.Error("a usage error wrote files")
+	}
+
+	// rinex qc: both forms from one run, the rows equal to rinexqc.Rows of
+	// the report, in the catalog table's schema.
+	qcDir := filepath.Join(dir, "qc")
+	res = resultOf(t, "rinex", "qc", "--output", "both", "--report-format", "text", "--table-format", "arrow",
+		"--scope", scopeArg, "--log-source", ls, "--file-prefix", "q1", "--out-dir", qcDir, rnx)
+	if res.Status != convert.StatusOK || len(res.Outputs) != 2 ||
+		res.Outputs[0].Path != filepath.Join(qcDir, "q1_"+strings.TrimSuffix(filepath.Base(rnx), ".rnx")+".qc.txt") ||
+		!strings.HasPrefix(filepath.Base(res.Outputs[1].Path), "q1_") {
+		t.Fatalf("rinex qc --output both: status %q, outputs %+v, errors %+v", res.Status, res.Outputs, res.Errors)
+	}
+	rep, err := rinexqc.Analyze(rnx, rinexqc.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := int64(len(rinexqc.Rows(rep)))
+	stream, code := runSfg(t, "rinex", "qc", "--output", "table", "--scope", scopeArg, "--log-source", ls, "--stdout", rnx)
+	if code != convert.ExitOK {
+		t.Fatalf("rinex qc --stdout: exit %d", code)
+	}
+	got, rows := readStream(t, stream)
+	full, err := earthscope.L1RinexQC.Def.ArrowSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rows != want || want == 0 || res.Outputs[1].Rows != want || !slices.Equal(fieldNames(got), fieldNames(full)) {
+		t.Errorf("rinex_qc rows: %d in the stream and %d in the file, want %d; columns %v, want %v",
+			rows, res.Outputs[1].Rows, want, fieldNames(got), fieldNames(full))
+	}
+
+	// catalog: the same rows, and checking the file again replaces them. The
+	// export above already wrote this stream's rows of the same file content.
+	inCatalog := func() int64 {
+		out, code := runSfg(t, "export", "--config", cfg, "--database", "gnssa_l1", "--table", "rinex_qc", "--scope", scopeArg, "--stdout")
+		if code != convert.ExitOK {
+			t.Fatalf("export rinex_qc: exit %d", code)
+		}
+		_, n := readStream(t, out)
+		return n
+	}
+	for run := 1; run <= 2; run++ {
+		res = resultOf(t, "rinex", "qc", "--config", cfg, "--catalog", "local:gnssa_l1", "--output", "catalog",
+			"--scope", scopeArg, "--log-source", ls, rnx)
+		if res.Status != convert.StatusOK || len(res.Outputs) != 1 || res.Outputs[0].Rows != want {
+			t.Fatalf("rinex qc --output catalog, run %d: status %q, outputs %+v, errors %+v", run, res.Status, res.Outputs, res.Errors)
+		}
+		if n := inCatalog(); n != want {
+			t.Errorf("run %d: %d rinex_qc rows in the catalog, want %d", run, n, want)
+		}
+	}
+	// One missing file beside a good one is a partial run.
+	if res = resultOf(t, "rinex", "qc", rnx, filepath.Join(dir, "nope.rnx")); res.Status != convert.StatusPartial || len(res.QC) != 1 {
+		t.Errorf("rinex qc with a missing file: status %q, %d reports; want %q and 1", res.Status, len(res.QC), convert.StatusPartial)
+	}
+}
+
+// TestOutputFileNames: parse and export write one file per table, directly
+// in --out-dir, named for the scope, the table and the span of its rows,
+// with --file-prefix in front; a table with no rows writes no file, a second
+// run replaces the files, and a prefix that could not be told from the name
+// is a usage error.
+func TestOutputFileNames(t *testing.T) {
+	dir := t.TempDir()
+	fixture := fixturePath("test_gcc1_20250822_DFOP00.raw")
+	name := regexp.MustCompile(`^run1_` + regexp.QuoteMeta(strings.ReplaceAll(scopeArg, "/", ".")) +
+		`\.([a-z_0-9]+)\.\d{8}T\d{4}Z-\d{8}T\d{4}Z\.csv$`)
+	check := func(what string, res convert.Result, out string) map[string]int64 {
+		t.Helper()
+		if res.Status != convert.StatusOK || len(res.Outputs) == 0 {
+			t.Fatalf("%s: status %q, outputs %+v, errors %+v", what, res.Status, res.Outputs, res.Errors)
+		}
+		rows := map[string]int64{}
+		files := 0
+		for _, o := range res.Outputs {
+			if o.Path == "" { // a table with no rows: listed, not written
+				if o.Rows != 0 {
+					t.Errorf("%s: %s has %d rows and no file", what, o.Table, o.Rows)
+				}
+				continue
+			}
+			files++
+			m := name.FindStringSubmatch(filepath.Base(o.Path))
+			if m == nil || filepath.Dir(o.Path) != out || m[1] != o.Table[strings.LastIndex(o.Table, ".")+1:] {
+				t.Errorf("%s wrote %s for %s; want run1_<NET>.<STA>.<CAMP>.<table>.<first>-<last>.csv in %s", what, o.Path, o.Table, out)
+			}
+			if _, dup := rows[o.Table]; dup {
+				t.Errorf("%s wrote two files for %s", what, o.Table)
+			}
+			rows[o.Table] = o.Rows
+		}
+		entries, err := os.ReadDir(out)
+		if err != nil || len(entries) != files {
+			t.Errorf("%s: %d entries in %s for %d files (%v): want only the files, no subdirectories or leftovers", what, len(entries), out, files, err)
+		}
+		return rows
+	}
+
+	parsed := filepath.Join(dir, "parsed")
+	args := []string{"parse", "--scope", scopeArg, "--format", "csv", "--file-prefix", "run1", "--out-dir", parsed, fixture}
+	first := check("parse", resultOf(t, args...), parsed)
+	if again := check("parse again", resultOf(t, args...), parsed); !maps.Equal(first, again) {
+		t.Errorf("a second parse wrote %v, the first %v", again, first)
+	}
+
+	cfg := localCatalog(t, filepath.Join(dir, "wh"))
+	if res := resultOf(t, "ingest", "--config", cfg, "--database", "gnssa_l0", "--scope", scopeArg, fixture); res.Status != convert.StatusOK {
+		t.Fatalf("ingest: %+v", res.Errors)
+	}
+	exported := filepath.Join(dir, "exported")
+	tables := slices.Sorted(maps.Keys(first))
+	for i, tbl := range tables {
+		tables[i] = tbl[strings.LastIndex(tbl, ".")+1:]
+	}
+	got := check("export", resultOf(t, "export", "--config", cfg, "--database", "gnssa_l0", "--table", strings.Join(tables, ","),
+		"--scope", scopeArg, "--format", "csv", "--file-prefix", "run1", "--out-dir", exported), exported)
+	if !maps.Equal(first, got) {
+		t.Errorf("export wrote %v, parse %v", got, first)
+	}
+	// One day with no rows: nothing written, and that is no failure of the files.
+	res := resultOf(t, "export", "--config", cfg, "--database", "gnssa_l0", "--table", "inspva", "--scope", scopeArg,
+		"--day", "2001-01-01", "--out-dir", filepath.Join(dir, "empty"))
+	if len(res.Outputs) != 0 {
+		t.Errorf("export of a day with no rows wrote %+v", res.Outputs)
+	}
+	for _, bad := range []string{"a_b", "a/b", "a b"} {
+		if res := resultOf(t, "parse", "--scope", scopeArg, "--file-prefix", bad, "--out-dir", filepath.Join(dir, "bad"), fixture); res.Status != convert.StatusUsage {
+			t.Errorf("--file-prefix %q: status %q, want %q", bad, res.Status, convert.StatusUsage)
+		}
+	}
+}
+
+// planOf is the Job sfg plan prints for a verb and its flags.
+func planOf(t *testing.T, args ...string) string {
+	t.Helper()
+	out, code := runSfg(t, append([]string{"plan"}, args...)...)
+	if code != convert.ExitOK {
+		t.Fatalf("sfg plan %s: exit %d", strings.Join(args, " "), code)
+	}
+	return string(out)
+}
+
+// TestJobs: every verb fills a Job, and the three forms of a run agree. For
+// each allowed pair of source and sink, the verb under --strict, its Job
+// through sfg run -f, and the command its Result records all make the same
+// Job and the same outputs. A Job that leaves something out, or a verb that
+// would infer something under --strict, is a usage error.
+func TestJobs(t *testing.T) {
+	dir := t.TempDir()
+	cfg := localCatalog(t, filepath.Join(dir, "wh"))
+	ls := nov770Streams[0].String()
+	nov770, dfop00 := fixturePath(fixtures[0]), fixturePath("test_gcc1_20250822_DFOP00.raw")
+	cat := []string{"--config", cfg, "--catalog", "local"}
+	with := func(head []string, more ...string) []string { return append(slices.Clone(head), more...) }
+	n := 0
+	out := func() string { n++; return filepath.Join(dir, fmt.Sprintf("out%d", n)) }
+
+	// same runs the verb, then its Job through run -f, and checks the two
+	// against each other and against the command recorded. fresh gives the
+	// flags that name a new output directory for each run. It returns the
+	// verb's Result.
+	same := func(name string, fresh func() []string, verb ...string) convert.Result {
+		t.Helper()
+		args := append(verb, fresh()...)
+		job := planOf(t, with(args, "--strict")...)
+		res := resultOf(t, with(args, "--strict")...)
+		if res.Status != convert.StatusOK || res.Job == nil || len(res.Inferred) != 0 {
+			t.Fatalf("%s: status %q, inferred %+v, errors %+v", name, res.Status, res.Inferred, res.Errors)
+		}
+		// The command recorded resolves back to the same Job.
+		if again := planOf(t, with(strings.Fields(res.Command)[1:], "--strict")...); again != job {
+			t.Errorf("%s: the command recorded makes another Job:\n%s\n%s\nwant\n%s", name, res.Command, again, job)
+		}
+		// The Job's own command is that command, less the configuration.
+		path := filepath.Join(t.TempDir(), "job.yaml")
+		if err := os.WriteFile(path, []byte(job), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		command, _ := runSfg(t, "plan", "--command", "-f", path)
+		if want := strings.Replace(res.Command, " --config "+cfg, "", 1) + "\n"; string(command) != want {
+			t.Errorf("%s: plan --command -f gives\n %swant\n %s", name, command, want)
+		}
+		// run -f of the Job writes what the verb wrote. Its outputs go where
+		// the Job says, so the Job is planned again for a new directory.
+		args = append(verb, fresh()...)
+		if err := os.WriteFile(path, []byte(planOf(t, with(args, "--strict")...)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		ran := resultOf(t, "run", "-f", path)
+		if ran.Status != convert.StatusOK || len(ran.Outputs) != len(res.Outputs) {
+			t.Fatalf("%s: run -f: status %q, outputs %+v, want %+v; errors %+v", name, ran.Status, ran.Outputs, res.Outputs, ran.Errors)
+		}
+		for i, o := range ran.Outputs {
+			w := res.Outputs[i]
+			if o.Kind != w.Kind || o.Table != w.Table || o.Rows != w.Rows || filepath.Base(o.Path) != filepath.Base(w.Path) {
+				t.Errorf("%s: run -f wrote %+v, the verb %+v", name, o, w)
+			}
+		}
+		return res
+	}
+	none := func() []string { return nil }
+	outDir := func() []string { return []string{"--out-dir", out()} }
+
+	same("raw to iceberg", none, with([]string{"ingest"}, with(cat, "--database", "gnssa_l0", "--scope", scopeArg, nov770, dfop00)...)...)
+	same("raw to files", outDir, "parse", "--scope", scopeArg, "--file-type", "DFOP00", "--table", "inspva", "--format", "csv", dfop00)
+	same("raw to arrow", none, "parse", "--scope", scopeArg, "--table", "inspva", "--stdout", dfop00)
+	export := with([]string{"export"}, with(cat, "--database", "gnssa_l0", "--table", "inspva", "--scope", scopeArg)...)
+	same("iceberg to files", outDir, with(export, "--day", "2025-08-22", "--columns", "stream_edid,time,lat", "--file-prefix", "p")...)
+	same("iceberg to arrow", none, with(export, "--stdout")...)
+	rinex := []string{"rinex", "export", "--scope", scopeArg, "--log-source", ls}
+	same("iceberg to rinex", outDir, with(rinex, with(cat, "--database", "gnssa_l0", "--hatanaka", "--gzip", "--modulo-ms", "1000")...)...)
+	res := same("raw to rinex", outDir, with(rinex, "--config", cfg, "--settings", "rinex_settings.json",
+		"--qc=report,table,catalog", "--qc-catalog", "local", "--qc-database", "gnssa_l1", nov770)...)
+	rnx := res.Outputs[0].Path
+	same("rinex to qc", outDir, with([]string{"rinex", "qc"}, with(cat, "--database", "gnssa_l1", "--output", "report,table,catalog",
+		"--scope", scopeArg, "--log-source", ls, rnx)...)...)
+	res = same("rinex to crinex", outDir, "convert", "--to-crinex", "--gzip", rnx)
+	same("crinex to rinex", outDir, "convert", "--to-rinex", "--file-prefix", "back", res.Outputs[0].Path)
+
+	// arrow to iceberg reads standard input, so only its Job is compared.
+	stdin := with([]string{"ingest"}, with(cat, "--database", "gnssa_l2", "--table", "gnssa_garpos", "--scope", scopeArg, "--stdin", "--strict")...)
+	job := planOf(t, stdin...)
+	command, _ := runSfg(t, with([]string{"plan", "--command"}, stdin...)...)
+	if again := planOf(t, with(strings.Fields(string(command))[1:], "--strict")...); again != job || !strings.Contains(job, "kind: arrow") {
+		t.Errorf("arrow to iceberg: the command makes another Job:\n%s\n%s\nwant\n%s", command, again, job)
+	}
+
+	// Each shorthand makes the Job of its long form, and --plan is sfg plan.
+	long := planOf(t, with(export, "--log-source", "DFOP00.INSPVAA", "--file-prefix", "p", "--out-dir", "o")...)
+	short := planOf(t, "export", "--config", cfg, "--catalog", "local:gnssa_l0:inspva", "--scope", scopeArg, "--id", "DFOP00.INSPVAA", "--prefix", "p", "--dir", "o")
+	flag, _ := runSfg(t, with(export, "--log-source", "DFOP00.INSPVAA", "--file-prefix", "p", "--out-dir", "o", "--plan")...)
+	if short != long || string(flag) != long {
+		t.Errorf("the shorthands or --plan make another Job:\n%s\n%s\nwant\n%s", short, flag, long)
+	}
+	if a, b := planOf(t, "parse", "--scope", scopeArg, "--nprocs", "3", "--stdout", "--table", "inspva", dfop00),
+		planOf(t, "parse", "--scope", scopeArg, "--workers", "3", "--stdout", "--table", "inspva", dfop00); a != b {
+		t.Errorf("--nprocs makes another Job than --workers:\n%s\n%s", a, b)
+	}
+	// A value the verb inferred is a comment of the Job, and in the Result.
+	inferred := planOf(t, "export", "--config", cfg, "--database", "gnssa_l0", "--table", "inspva", "--scope", scopeArg, "--stdout")
+	if !strings.HasPrefix(inferred, "# inferred: --catalog local ") {
+		t.Errorf("the plan of an export without --catalog does not say what was inferred:\n%s", inferred)
+	}
+
+	// Usage errors: nothing is inferred under --strict or by run.
+	usage := func(what string, args ...string) {
+		t.Helper()
+		if r := resultOf(t, args...); r.Status != convert.StatusUsage {
+			t.Errorf("%s: status %q, want %q", what, r.Status, convert.StatusUsage)
+		}
+	}
+	usage("the default catalog under --strict", "export", "--strict", "--config", cfg, "--database", "gnssa_l0", "--table", "inspva", "--scope", scopeArg, "--stdout")
+	usage("a RINEX stream to be found under --strict", with([]string{"rinex", "export", "--strict", "--scope", scopeArg, "--out-dir", out()}, with(cat, "--database", "gnssa_l0")...)...)
+	usage("--qc=catalog without --qc-catalog under --strict", with(rinex, with(cat, "--strict", "--database", "gnssa_l0",
+		"--qc=catalog", "--qc-database", "gnssa_l1", "--out-dir", out())...)...)
+	usage("raw files as RINEX without --scope under --strict", "rinex", "export", "--strict", "--log-source", ls, "--settings", "rinex_settings.json", "--out-dir", out(), nov770)
+	// $SFG_CONFIG names the configuration, but not under --strict.
+	env := exec.Command(sfgBinary(t), "plan", "export", "--catalog", "local", "--database", "gnssa_l0", "--table", "inspva", "--scope", scopeArg, "--stdout")
+	env.Env = append(os.Environ(), "SFG_CONFIG="+cfg)
+	if b, err := env.Output(); err != nil || !strings.Contains(string(b), "kind: iceberg") {
+		t.Errorf("plan with $SFG_CONFIG: %v\n%s", err, b)
+	}
+	env = exec.Command(sfgBinary(t), "plan", "export", "--catalog", "local", "--database", "gnssa_l0", "--table", "inspva", "--scope", scopeArg, "--stdout")
+	env.Env = append(os.Environ(), "SFG_CONFIG="+cfg, "SFG_STRICT=1")
+	var exit *exec.ExitError
+	if err := env.Run(); !errors.As(err, &exit) || exit.ExitCode() != convert.ExitUsage {
+		t.Errorf("plan with $SFG_CONFIG under SFG_STRICT=1: %v, want exit %d", err, convert.ExitUsage)
+	}
+
+	// A Job states every key, connects an allowed pair, and names its stream.
+	good := planOf(t, with(export, "--stdout")...)
+	runJob := func(doc string) convert.Result {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "job.yaml")
+		if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return resultOf(t, "run", "-f", path)
+	}
+	for what, doc := range map[string]string{
+		"a missing key":                   strings.Replace(good, "  columns: null\n", "", 1),
+		"an unknown key":                  strings.Replace(good, "  columns: null\n", "  columns: null\n  rows: 3\n", 1),
+		"a disallowed pair":               strings.Replace(good, "kind: arrow", "kind: qc", 1),
+		"another version":                 strings.Replace(good, "sfg/v1", "sfg/v0", 1),
+		"a RINEX sink without its stream": planOf(t, with([]string{"rinex", "export", "--scope", scopeArg, "--out-dir", out()}, with(cat, "--database", "gnssa_l0")...)...),
+	} {
+		if doc == good {
+			t.Fatalf("%s: the Job was not changed", what)
+		}
+		if r := runJob(doc); r.Status != convert.StatusUsage {
+			t.Errorf("run -f of a Job with %s: status %q, want %q", what, r.Status, convert.StatusUsage)
+		}
+	}
+	// A Job is also JSON, and may come on standard input.
+	var doc any
+	if err := yaml.Unmarshal([]byte(good), &doc); err != nil {
+		t.Fatal(err)
+	}
+	asJSON, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, code := runSfgIn(t, asJSON, "run", "-f", "-")
+	if _, rows := readStream(t, stream); code != convert.ExitOK || rows == 0 {
+		t.Errorf("run -f - of a JSON Job: exit %d, %d rows", code, rows)
+	}
+}
+
+// TestJobSchemasGolden: sfg schema job and sfg schema result print the JSON
+// Schemas in job.schema.golden and result.schema.golden.
+func TestJobSchemasGolden(t *testing.T) {
+	for _, doc := range []string{"job", "result"} {
+		out, code := runSfg(t, "schema", doc)
+		if code != convert.ExitOK {
+			t.Fatalf("sfg schema %s: exit %d", doc, code)
+		}
+		compareGolden(t, doc+".schema.golden", string(out))
+	}
 }

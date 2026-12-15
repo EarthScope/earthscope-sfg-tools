@@ -17,15 +17,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/earthscope"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/edid"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileid"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/ahrs00"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/ctd"
@@ -33,16 +35,19 @@ import (
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/gnss00"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/nov000"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/nov770"
-	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/parsed"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/qcpin"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/registry"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/fileparse/tcvr00"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/schema"
 	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/files"
 	sfgiceberg "github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/iceberg"
+	"github.com/EarthScope/earthscope-sfg-tools/src/go/pkg/storage/rinex"
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
 	"github.com/apache/iceberg-go"
 	"github.com/apache/iceberg-go/table"
+	gnssrinex "gitlab.com/earthscope/gnsstools/codecs/rinex"
 	"gitlab.com/earthscope/gnsstools/core/gnss/observation"
 )
 
@@ -284,18 +289,18 @@ type Parser struct {
 type ParseResults struct {
 	Path     string
 	FileType string // "NOV770"
-	Data     map[reflect.Type]map[edid.LogSource]any
+	Data     map[reflect.Type]map[fileid.LogSource]any
 }
 
 // Add appends rows to res under R's type and logSource.
-func Add[R any](res *ParseResults, logSource edid.LogSource, rows ...R) {
+func Add[R any](res *ParseResults, logSource fileid.LogSource, rows ...R) {
 	t := reflect.TypeFor[R]()
 	if res.Data == nil {
-		res.Data = map[reflect.Type]map[edid.LogSource]any{}
+		res.Data = map[reflect.Type]map[fileid.LogSource]any{}
 	}
 	logs := res.Data[t]
 	if logs == nil {
-		logs = map[edid.LogSource]any{}
+		logs = map[fileid.LogSource]any{}
 		res.Data[t] = logs
 	}
 	prev, _ := logs[logSource].([]R)
@@ -304,12 +309,12 @@ func Add[R any](res *ParseResults, logSource edid.LogSource, rows ...R) {
 
 // Get is every log of struct type R in res, by log source; nil if res holds
 // no R.
-func Get[R any](res ParseResults) map[edid.LogSource][]R {
+func Get[R any](res ParseResults) map[fileid.LogSource][]R {
 	logs := res.Data[reflect.TypeFor[R]()]
 	if logs == nil {
 		return nil
 	}
-	out := make(map[edid.LogSource][]R, len(logs))
+	out := make(map[fileid.LogSource][]R, len(logs))
 	for src, rows := range logs {
 		out[src], _ = rows.([]R)
 	}
@@ -364,7 +369,7 @@ func WriteRINEX(w io.Writer, h RINEXHeader, epochs []observation.Epoch) error {
 // 			return res, err
 // 		}
 // 		for name, epochs := range bySource {
-// 			Add(&res, edid.LogSource{FileType: "NOV770", Name: name}, epochs...)
+// 			Add(&res, fileid.LogSource{FileType: "NOV770", Name: name}, epochs...)
 // 		}
 // 		return res, nil
 // 	},
@@ -389,149 +394,169 @@ func globFiles(dir, pattern string) ([]string, error) {
 const (
 	stationDir  = "/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/cascadia-gorda/GCC1"
 	icebergRoot = "/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/iceberg"
+	exportRoot  = "/Volumes/DunbarSSD/Project/SeafloorGeodesy/SFGMain/export"
 )
 
 // scope is the station; main sets Campaign from -campaign.
-var scope = edid.Scope{Network: "cascadia-gorda", Station: "GCC1"}
+var scope = fileid.Scope{Network: "cascadia-gorda", Station: "GCC1"}
 
 // parseFiles parses each of paths with parse and merges the results into one
 // ParseResults, in path order.
-func parseFiles(parse func(string) (parsed.ParseResults, error), paths []string) (parsed.ParseResults, error) {
-	var all parsed.ParseResults
+func parseFiles(parse func(string) (fileparse.ParseResults, error), paths []string) (fileparse.ParseResults, error) {
+	var all fileparse.ParseResults
 	var wg sync.WaitGroup
-	wg.Add(1)
-	ch := make(chan parsed.ParseResults, len(paths))
-	go func() {
-		defer wg.Done()
-		for _, path := range paths {
+	sem := make(chan struct{}, 20) // limit concurrent parsers
+	results := make([]fileparse.ParseResults, len(paths))
+	wg.Add(len(paths))
+
+	for i, path := range paths {
+		go func(i int, path string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
 			res, err := parse(path)
 			if err != nil {
 				fmt.Printf("Error parsing %s: %v\n", path, err)
-				continue
+				return
 			}
-			ch <- res
-		}
-		close(ch)
-	}()
-	for res := range ch {
-		parsed.Merge(&all, res)
+			results[i] = res
+		}(i, path)
 	}
 	wg.Wait()
+	for _, res := range results {
+		fileparse.Merge(&all, res)
+	}
 	return all, nil
 }
 
 // fileType is one raw file type: where its files are in a campaign
-// directory (dir, under it, holding files matching fileparse.Patterns) and
+// directory (dir, under it, holding files matching registry.Patterns) and
 // its format package Parse.
 type fileType struct {
-	name  string
+	name  fileid.InputFileType
 	dir   string // relative to the campaign directory; may hold glob wildcards
-	parse func(string) (parsed.ParseResults, error)
+	parse func(string) (fileparse.ParseResults, error)
 }
 
 // fileTypes are every file type with a parser. QC PIN files are in the
 // campaign qc/<tarball>/ directories; the rest are in raw/.
 var fileTypes = []fileType{
-	{earthscope.FileTypeAHRS00, "raw", ahrs00.Parse},
-	{earthscope.FileTypeCTD, "raw", ctd.ParseCTD},
-	{earthscope.FileTypeDFOP00, "raw", dfop00.Parse},
-	{earthscope.FileTypeGNSS00, "raw", gnss00.Parse},
-	{earthscope.FileTypeNOV000, "raw", nov000.Parse},
-	{earthscope.FileTypeNOV770, "raw", nov770.Parse},
-	{earthscope.FileTypeQCPIN, "qc/*", qcpin.Parse},
-	{earthscope.FileTypeSEABIRD, "raw", ctd.ParseSeabird},
-	{earthscope.FileTypeTCVR00, "raw", tcvr00.Parse},
+	{fileid.FileTypeAHRS00, "raw", ahrs00.Parse},
+	{fileid.FileTypeCTD, "raw", ctd.ParseCTD},
+	{fileid.FileTypeDFOP00, "raw", dfop00.Parse},
+	{fileid.FileTypeGNSS00, "raw", gnss00.Parse},
+	{fileid.FileTypeNOV000, "raw", nov000.Parse},
+	{fileid.FileTypeNOV770, "raw", nov770.Parse},
+	{fileid.FileTypeQCPIN, "qc/*", qcpin.Parse},
+	{fileid.FileTypeSEABIRD, "raw", ctd.ParseSeabird},
+	{fileid.FileTypeTCVR00, "raw", tcvr00.Parse},
 }
 
 // summary prints, for each log source of row type R in res, its stream EDID,
 // row count and time span (by at).
-func summary[R parsed.Row](table string, at func(R) time.Time) func(parsed.ParseResults) {
-	return func(res parsed.ParseResults) { printSummary(res, table, at) }
+func summary[R fileparse.Row](table string, at func(R) time.Time) func(fileparse.ParseResults) {
+	return func(res fileparse.ParseResults) { printSummary(res, table, at) }
 }
 
-func printSummary[R parsed.Row](res parsed.ParseResults, table string, at func(R) time.Time) {
-	for _, src := range parsed.Sources[R](res) {
-		rows := parsed.Rows[R](res, src)
+func printSummary[R fileparse.Row](res fileparse.ParseResults, table string, at func(R) time.Time) {
+	for _, src := range fileparse.Sources[R](res) {
+		rows := fileparse.Rows[R](res, src)
 		first, last := at(rows[0]), at(rows[0])
 		for _, r := range rows {
 			first, last = minTime(first, at(r)), maxTime(last, at(r))
 		}
-		fmt.Printf("  %-26s %-52s %9d rows  %s to %s\n", table, edid.Stream(scope, src), len(rows),
+		fmt.Printf("  %-26s %-52s %9d rows  %s to %s\n", table, fileid.NewStream(scope, src).String(), len(rows),
 			first.Format(time.DateTime), last.Format(time.DateTime))
 	}
 }
 
 // summaries cover every row type a Parse returns; each prints nothing for
 // results without its type. gnss_observations times are GPST, the rest UTC.
-var summaries = []func(parsed.ParseResults){
-	summary("gnss_observations", func(r earthscope.GNSSObs) time.Time { return r.Epoch.Time }),
-	summary("inspva", func(r earthscope.INSPVA) time.Time { return r.Time }),
-	summary("insstdev", func(r earthscope.INSSTDEV) time.Time { return r.Time }),
-	summary("travel_times", func(r earthscope.TWTT) time.Time { return r.TTransmit }),
-	summary("gnssa_community_standard", func(r earthscope.CommunityStandard) time.Time { return r.TTransmit }),
-	summary("attitude_ahrs", func(r earthscope.AttitudeAHRS) time.Time { return r.Time }),
-	summary("sound_speed", func(r earthscope.SoundSpeed) time.Time { return r.Time }),
-	summary("gnss_antenna_positions", func(r earthscope.GNSSAntennaPositions) time.Time { return r.Time }),
-	summary("gnss_satellites_in_view", func(r earthscope.GNSSSatellitesInView) time.Time { return r.Time }),
-	summary("gnss_dop", func(r earthscope.GNSSDOP) time.Time { return r.Time }),
-	summary("gnss_course_speed", func(r earthscope.GNSSCourseSpeed) time.Time { return r.Time }),
-	summary("transceiver_interrogations", func(r earthscope.TransceiverInterrogations) time.Time { return r.Time }),
-	summary("transceiver_ranges", func(r earthscope.TransceiverRanges) time.Time { return r.Time }),
-	summary("transceiver_settings", func(r earthscope.TransceiverSettings) time.Time { return r.Time }),
+var summaries = []func(fileparse.ParseResults){
+	summary("gnss_observations", func(r schema.GNSSObs) time.Time { return r.Epoch.Time }),
+	summary("inspva", func(r schema.INSPVA) time.Time { return r.Time }),
+	summary("insstdev", func(r schema.INSSTDEV) time.Time { return r.Time }),
+	summary("travel_times", func(r schema.TWTT) time.Time { return r.TTransmit }),
+	summary("gnssa_community_standard", func(r schema.CommunityStandard) time.Time { return r.TTransmit }),
+	summary("attitude_ahrs", func(r schema.AttitudeAHRS) time.Time { return r.Time }),
+	summary("sound_speed", func(r schema.SoundSpeed) time.Time { return r.Time }),
+	summary("gnss_antenna_positions", func(r schema.GNSSAntennaPositions) time.Time { return r.Time }),
+	summary("gnss_satellites_in_view", func(r schema.GNSSSatellitesInView) time.Time { return r.Time }),
+	summary("gnss_dop", func(r schema.GNSSDOP) time.Time { return r.Time }),
+	summary("gnss_course_speed", func(r schema.GNSSCourseSpeed) time.Time { return r.Time }),
+	summary("transceiver_interrogations", func(r schema.TransceiverInterrogations) time.Time { return r.Time }),
+	summary("transceiver_ranges", func(r schema.TransceiverRanges) time.Time { return r.Time }),
+	summary("transceiver_settings", func(r schema.TransceiverSettings) time.Time { return r.Time }),
 }
 
-// writeL0 writes the rows of type R in res, of every log source, to t's
-// gnssa_l0 table: t.Build turns them into Arrow, stamping stream_edid as
-// edid.Stream(scope, row's log source), and Write replaces those streams'
-// rows over the rows' time span in one commit, so rerunning leaves one copy.
-// res may merge several files, so the snapshot records no source file. No
-// rows writes nothing.
-func writeL0[R parsed.Row](ctx context.Context, cat *sfgiceberg.Iceberg, t schema.Table[R], res parsed.ParseResults) error {
-	rows := parsed.Rows[R](res, edid.AllLogSources)
-	if len(rows) == 0 {
-		return nil
-	}
-	ref := earthscope.GNSSA_L0.Ref(t.Def())
-	tbl, err := t.Build(rows, scope)
+// scanAll reads the rows of database.table q selects into one table; nil
+// when there are none. The caller releases it.
+func scanAll(ctx context.Context, cat *sfgiceberg.Iceberg, database, table string, q storage.Selection) (arrow.Table, error) {
+	sc, batches, err := cat.Scan(ctx, database, table, q)
 	if err != nil {
-		return fmt.Errorf("%s: build: %w", ref, err)
+		return nil, err
+	}
+	var recs []arrow.RecordBatch
+	defer func() {
+		for _, r := range recs {
+			r.Release()
+		}
+	}()
+	var rows int64
+	for rec, err := range batches {
+		if err != nil {
+			return nil, err
+		}
+		recs = append(recs, rec)
+		rows += rec.NumRows()
+	}
+	if rows == 0 {
+		return nil, nil
+	}
+	return array.NewTableFromRecords(sc, recs), nil
+}
+
+// exportRINEX reads stream src of gnss_observations back from cat and writes
+// it as daily RINEX observation files under dir, named by RINEX 3
+// convention.
+func exportRINEX(ctx context.Context, cat *sfgiceberg.Iceberg, src fileid.LogSource, dir string) error {
+	q := storage.Selection{Scope: scope, LogSources: []fileid.LogSource{src}}
+	tbl, err := scanAll(ctx, cat, earthscope.GNSSA_L0.Name, schema.GNSSObsTable.Def().Name, q)
+	if err != nil || tbl == nil {
+		return err
 	}
 	defer tbl.Release()
-	start := time.Now()
-	outs, err := cat.Write(ctx, storage.Batch{Ref: ref, Table: tbl})
+	stream, epochs, err := rinex.ToEpochs(tbl)
 	if err != nil {
-		return fmt.Errorf("%s: write: %w", ref, err)
+		return err
 	}
-	for _, o := range outs {
-		fmt.Printf("  wrote %-40s %10d rows in %s\n", o.Path, o.Rows, time.Since(start).Round(time.Millisecond))
+	settings := gnssrinex.NewSettings()
+	settings.MarkerName = scope.Station
+	settings.Comments = append(settings.Comments, "stream "+stream)
+	for _, day := range rinex.ByDay(epochs) {
+		path := filepath.Join(dir, string(src.FileType)+"_"+string(src.LogType), rinex.FileName(settings, day))
+		if err := rinex.WriteRinex(path, settings, day); err != nil {
+			return err
+		}
+		fmt.Printf("  rinex %-60s %8d epochs\n", path, len(day))
 	}
 	return nil
 }
 
-// writer is writeL0 for table t.
-func writer[R parsed.Row](t schema.Table[R]) func(context.Context, *sfgiceberg.Iceberg, parsed.ParseResults) error {
-	return func(ctx context.Context, cat *sfgiceberg.Iceberg, res parsed.ParseResults) error {
-		return writeL0(ctx, cat, t, res)
+// exportTable reads the campaign's rows of gnssa_l0.table back from cat and
+// writes them as one Parquet file under dir; nothing when it has none.
+func exportTable(ctx context.Context, cat *sfgiceberg.Iceberg, table, dir string) error {
+	tbl, err := scanAll(ctx, cat, earthscope.GNSSA_L0.Name, table, storage.Selection{Scope: scope})
+	if err != nil || tbl == nil {
+		return err
 	}
-}
-
-// writers write every row type a Parse returns to its gnssa_l0 table; each
-// writes nothing for results without its type.
-var writers = []func(context.Context, *sfgiceberg.Iceberg, parsed.ParseResults) error{
-	writer(earthscope.GNSSObsTable),
-	writer(earthscope.INSPVATable),
-	writer(earthscope.INSSTDEVTable),
-	writer(earthscope.TWTTTable),
-	writer(earthscope.CommunityStandardTable),
-	writer(earthscope.AttitudeAHRSTable),
-	writer(earthscope.SoundSpeedTable),
-	writer(earthscope.GNSSAntennaPositionsTable),
-	writer(earthscope.GNSSSatellitesInViewTable),
-	writer(earthscope.GNSSDOPTable),
-	writer(earthscope.GNSSCourseSpeedTable),
-	writer(earthscope.TransceiverInterrogationsTable),
-	writer(earthscope.TransceiverRangesTable),
-	writer(earthscope.TransceiverSettingsTable),
+	defer tbl.Release()
+	path := filepath.Join(dir, table+"."+files.Parquet.Ext())
+	if err := files.WriteFile(path, files.Parquet, []arrow.Table{tbl}); err != nil {
+		return err
+	}
+	fmt.Printf("  file  %-60s %8d rows\n", path, tbl.NumRows())
+	return nil
 }
 
 // firstN is the first n of paths, or all of them when n <= 0.
@@ -567,39 +592,110 @@ func main() {
 		log.Fatal(err)
 	}
 	defer icebergCatalog.Close()
-	fmt.Printf("catalog at %s: %d tables\n", icebergRoot, len(icebergCatalog.Tables()))
-	for _, ref := range icebergCatalog.Tables() {
-		fmt.Printf("  %s.%s\n", icebergCatalog.Namespace(ref.Database), ref.Def.Name)
+	tables := icebergCatalog.Tables()
+	fmt.Printf("catalog at %s\n", icebergRoot)
+	for _, db := range slices.Sorted(maps.Keys(tables)) {
+		fmt.Printf("  %s: %s\n", db, strings.Join(slices.Sorted(maps.Keys(tables[db])), ", "))
 	}
 	fmt.Println()
 
 	// Step 1: parse the files of every file type, each type merged into one
-	// ParseResults, and look at what came out. No writes.
+	// ParseResults, and look at what came out.
+	// Step 2: write the results to their gnssa_l0 tables.
+	var obsSources []fileid.LogSource // gnss_observations streams written
 	for _, ft := range fileTypes {
-		paths, err := globFiles(filepath.Join(campaignDir, ft.dir), fileparse.Patterns[ft.name])
+		paths, err := globFiles(filepath.Join(campaignDir, ft.dir), registry.Patterns[ft.name])
 		if err != nil {
 			log.Fatal(err)
 		}
 		found := len(paths)
 		paths = firstN(paths, *n)
 		start := time.Now()
-		res, err := parseFiles(ft.parse, paths)
-		if err != nil {
-			log.Printf("%s: %v", ft.name, err)
-			continue
+		// Parse and write each file on its own: Write replaces each stream
+		// over its rows' time span, so writing several files merged would
+		// also delete rows between them, e.g. those of a file that failed
+		// to parse. res merges the files only for the summary.
+		var res fileparse.ParseResults
+		counts := map[string]int64{}
+		parsed := 0
+		for _, path := range paths {
+			r, err := ft.parse(path)
+			if err != nil {
+				log.Printf("%s: %v", filepath.Base(path), err)
+				continue
+			}
+			parsed++
+			n, err := writeParsed(ctx, icebergCatalog, path, r)
+			if err != nil {
+				log.Printf("%s: %v", filepath.Base(path), err)
+			}
+			for table, k := range n {
+				counts[table] += k
+			}
+			fileparse.Merge(&res, r)
 		}
-		fmt.Printf("%s: %d of %d files parsed in %s\n", ft.name, len(paths), found, time.Since(start).Round(time.Millisecond))
+		fmt.Printf("%s: %d of %d files parsed and written in %s\n", ft.name, parsed, found, time.Since(start).Round(time.Millisecond))
 		for _, sum := range summaries {
 			sum(res)
 		}
+		for _, table := range slices.Sorted(maps.Keys(counts)) {
+			fmt.Printf("  wrote %-40s %10d rows\n", earthscope.GNSSA_L0.Name+"."+table, counts[table])
+		}
+		obsSources = append(obsSources, fileparse.Sources[schema.GNSSObs](res)...)
+	}
 
-		// Step 2: write the results to their gnssa_l0 tables.
-		for _, write := range writers {
-			if err := write(ctx, icebergCatalog, res); err != nil {
-				log.Printf("%s: %v", ft.name, err)
-			}
+	// Step 3: read the campaign back from Iceberg and export it: each
+	// gnss_observations stream written as daily RINEX, every other gnssa_l0
+	// table as one Parquet file.
+	exportDir := filepath.Join(exportRoot, scope.Network, scope.Station, scope.Campaign)
+	fmt.Printf("\nexport to %s\n", exportDir)
+	for _, src := range obsSources {
+		if err := exportRINEX(ctx, icebergCatalog, src, filepath.Join(exportDir, "rinex")); err != nil {
+			log.Printf("rinex %s: %v", src, err)
 		}
 	}
+	for _, ref := range earthscope.GNSSA_L0.Refs() {
+		if ref.Def.Name == schema.GNSSObsTable.Def().Name {
+			continue // exported as RINEX
+		}
+		if err := exportTable(ctx, icebergCatalog, ref.Def.Name, filepath.Join(exportDir, "tables")); err != nil {
+			log.Printf("%s: %v", ref.Def.Name, err)
+		}
+	}
+}
+
+// writeParsed builds every gnssa_l0 table res's file type feeds
+// (registry.Tables) from res, the parse of the raw file at path, and writes
+// each to ice through its storage Writer, recording the file's provenance.
+// It returns the rows written by table name. A table that fails does not
+// stop the rest; the errors are joined.
+func writeParsed(ctx context.Context, ice *sfgiceberg.Iceberg, path string, res fileparse.ParseResults) (map[string]int64, error) {
+	counts := map[string]int64{}
+	src, err := storage.HashFile(path)
+	if err != nil {
+		return counts, fmt.Errorf("source file: %w", err)
+	}
+	w := sfgiceberg.NewAdapter(ice, earthscope.SFG) // not closed: ice is the caller's
+	var errs []error
+	for _, ref := range registry.Tables(res.FileType) {
+		if ref.Database != earthscope.GNSSA_L0.Name {
+			continue
+		}
+		tbl, err := registry.Build(res, ref, fileid.AllLogSources, scope)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		rows := tbl.NumRows()
+		err = w.Write(ctx, storage.Batch{Ref: ref, Table: tbl, Source: &src})
+		tbl.Release()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", ref, err))
+			continue
+		}
+		counts[ref.Def.Name] += rows
+	}
+	return counts, errors.Join(errs...)
 }
 
 func minTime(a, b time.Time) time.Time {

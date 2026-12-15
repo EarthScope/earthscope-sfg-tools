@@ -1,7 +1,9 @@
 // Package rinexqc is a teqc-style quality check of a RINEX observation file:
 // epoch and satellite counts, code multipath, ionospheric slips, signal-to-
 // noise statistics and data gaps. It reads the file with gnsstools'
-// rinex.Scanner and imports no other package of this repository.
+// rinex.Scanner. Rows turns a Report into rinex_qc table rows
+// (schema.RinexQC) and Parse is its parser registry entry; otherwise it
+// imports nothing of this repository.
 package rinexqc
 
 import (
@@ -26,13 +28,13 @@ type Options struct {
 
 // Report is the result of Analyze; String formats it.
 type Report struct {
-	Header    Header
-	Epochs    EpochSummary
-	Multipath map[string]MPStats
-	SNR       map[string]map[string]SVStats // band (S1, S2, S5) then satellite
-	IonObs    int                           // observations used for the slip count
-	SlipCount int
-	Gaps      map[string][]GapEntry
+	Header    Header                        `json:"header"`
+	Epochs    EpochSummary                  `json:"epochs"`
+	Multipath map[string]MPStats            `json:"multipath"`
+	SNR       map[string]map[string]SVStats `json:"snr"`     // band (S1, S2, S5) then satellite
+	IonObs    int                           `json:"ion_obs"` // observations used for the slip count
+	SlipCount int                           `json:"slip_count"`
+	Gaps      map[string][]GapEntry         `json:"gaps"`
 }
 
 // Analyze reads the RINEX observation file at path and checks it.
@@ -60,13 +62,16 @@ func Analyze(path string, opts Options) (Report, error) {
 
 // Header is the part of the RINEX header the report shows.
 type Header struct {
-	FileName       string
-	Version        string
-	Receiver       string
-	Antenna        string
-	ApproxPosition [3]float64
-	IntervalSec    float64
-	ObsTypes       []string
+	FileName       string     `json:"file_name"`
+	Version        string     `json:"version"`
+	Program        string     `json:"program"` // who made the file: PGM / RUN BY / DATE, program
+	RunBy          string     `json:"run_by"`  // PGM / RUN BY / DATE, agency or person
+	Created        string     `json:"created"` // PGM / RUN BY / DATE, creation date as written
+	Receiver       string     `json:"receiver"`
+	Antenna        string     `json:"antenna"`
+	ApproxPosition [3]float64 `json:"approx_position"`
+	IntervalSec    float64    `json:"interval_sec"`
+	ObsTypes       []string   `json:"obs_types"`
 }
 
 type obsRecord struct {
@@ -96,6 +101,9 @@ func readObs(path string) (*rinexObs, error) {
 
 	if ver, err := scanner.Header.GetRinexVersion(); err == nil {
 		h.Version = ver.String()
+	}
+	if pgm, found := scanner.Header.FindRecord("PGM / RUN BY / DATE"); found {
+		h.Program, h.RunBy, h.Created = field(pgm.Content, 0, 20), field(pgm.Content, 20, 40), field(pgm.Content, 40, 60)
 	}
 	if rec, found := scanner.Header.FindRecord("REC # / TYPE / VERS"); found {
 		h.Receiver = strings.TrimSpace(rec.Content)
@@ -176,4 +184,13 @@ func readObs(path string) (*rinexObs, error) {
 	}
 
 	return &rinexObs{Header: h, Records: records}, nil
+}
+
+// field is content[from:to] (a fixed-width header field), trimmed; "" when
+// content is shorter.
+func field(content string, from, to int) string {
+	if from >= len(content) {
+		return ""
+	}
+	return strings.TrimSpace(content[from:min(to, len(content))])
 }

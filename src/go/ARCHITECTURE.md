@@ -8,8 +8,9 @@ moves tables between storage backends (Iceberg, CSV/Parquet, RINEX). Its shape:
 
 - Callers see a few plain types (`Reader`, `Writer`, `Batch`, `Selection`) and
   call methods on them; the complexity is inside the methods.
-- Every EarthScope-specific decision lives in one package, `earthscope`, which
-  reads top to bottom as declarations.
+- Every EarthScope-specific decision is a declaration: the tables in
+  `schema`, the catalog and its databases in `earthscope`, the stream names in
+  `fileid`.
 - A column is declared once: a table's Go struct is its definition.
 
 ## Layers
@@ -26,42 +27,48 @@ enforced:
 
 | Package | Holds | In-repo imports | Does I/O |
 |---|---|---|---|
-| `edid` | Identity types: `Scope`, stream EDID, `LogSource`, `AllLogSources` | none | no |
-| `schema` | Generic definition types (`TableDef`, `DatabaseDef`, `CatalogDef`, `TableRef`) and the one Arrow builder | edid | no |
-| `earthscope` | The singletons: table structs and definitions, databases, the `SFG` catalog, refs, log sources, file-type names | schema, edid | no |
-| `fileparse` and its format packages | Decoding one file into rows of one table; the registry | earthscope, schema, edid | reads files |
-| `storage` | The `Reader`/`Writer` contract: `Batch`, `Selection`, `Window`, provenance (`SourceFile`) | schema, edid | no |
-| `storage/raw` | Reader over raw files, through `fileparse` | storage, fileparse, earthscope, schema, edid | reads files |
+| `fileid` | Identity: `Scope`, `LogSource`, `Stream` (the stream EDID), `AllLogSources`; every file type, log type, log source and derived product name, declared once | none | no |
+| `schema` | Generic definition types (`TableDef`, `DatabaseDef`, `CatalogDef`, `TableRef`) and the one Arrow builder | fileid | no |
+| `earthscope` | The catalog: databases listing the `schema` tables, the `SFG` catalog, refs | schema, fileid | no |
+| `fileparse` and its format packages | `ParseResults` (`fileparse`); decoding one file, once, into rows of every table it feeds (the format packages) | schema, fileid | reads files |
+| `fileparse/registry` | The registry: file type → parser, the tables each feeds (`Tables`, from `Sources`), `Build`, file-name patterns, `For` | fileparse, the format packages, earthscope, schema, fileid | no |
+| `storage` | The `Reader`/`Writer` contract: `Batch`, `Selection`, `Window`, provenance (`SourceFile`) | schema, fileid | no |
+| `storage/raw` | Reader over raw files, through `fileparse` | storage, fileparse, earthscope, schema, fileid | reads files |
 | `storage/files` | CSV/Parquet/Arrow Reader and Writer | storage, earthscope, schema | files |
-| `storage/rinex` | RINEX Writer | storage, earthscope, schema, edid | writes files |
-| `storage/iceberg` (+ `internal/catalog`) | Iceberg Reader and Writer: connecting, build/evolve/load, replace-by-span, scan, warehouse guard | storage, schema, edid (`internal/catalog`: storage, schema) | Glue, S3, local SQLite |
+| `storage/rinex` | RINEX Writer | storage, earthscope, schema, fileid | writes files |
+| `storage/iceberg` | Iceberg Reader and Writer: connecting (`Config`), build/evolve/load, replace-by-span, scan, warehouse guard; iceberg-go does the catalog, Parquet and S3 work | storage, schema, fileid | Glue, S3, local SQLite |
 | `rinexqc` | RINEX QC analysis and report | none (gnsstools `rinex`) | reads files |
-| `convert` | `Run`, `Result`, `ExitCode`, `ErrUsage` | storage, schema, edid | no |
-| `cmd/sfg` | Flag parsing (`Spec`), choosing backends, calling `convert.Run` | everything | user |
+| `convert` | `Run`, `Result`, `ExitCode`, `ErrUsage` | storage, schema, fileid | no |
+| `cmd/sfg` | Flags into a `Job`, running a Job: choosing backends, calling `convert.Run` | everything | user |
 
 Rules:
 
 1. Only `storage/iceberg` reaches Iceberg catalogs. Nothing else imports
    iceberg-go's `catalog` or `table` packages, except `schema`, which uses
    `table` for sort orders and the Arrow schema (never `catalog`).
-2. `schema` imports only `edid` and knows no EarthScope names. `earthscope`
-   imports none of `storage`, `fileparse`, `convert` or Iceberg's catalog
-   machinery, and holds no logic beyond declarations.
+2. `schema` imports only `fileid` of this module (plus gnsstools, for the
+   gnss_observations table). It declares the tables but no databases or
+   catalog. `earthscope` imports none of `storage`, `fileparse` or Iceberg's
+   catalog machinery, and holds no logic beyond declarations.
 3. Format packages (under `pkg/fileparse/`) don't import Arrow or `storage`;
-   they return `[]R`. The registry builds the Arrow tables.
+   they return a `fileparse.ParseResults`. The registry
+   (`fileparse/registry`) builds the Arrow tables; it is apart from
+   `fileparse` because it imports the format packages, which import
+   `fileparse`. `fileid` imports nothing of this module.
 4. `convert` imports only the `storage` interfaces: no concrete backend,
    `fileparse` or `earthscope`.
-5. Every table is declared in `earthscope`, exactly once.
+5. Every table is declared in `schema` (`tables.go`), exactly once, and listed in its
+   databases in `earthscope`.
 
 ```mermaid
 graph BT
-  schema --> edid
+  schema --> fileid
+  schema --> fileid
   earthscope --> schema
-  earthscope --> edid
-  fileparse --> earthscope
+  fileparse --> schema
   fileparse --> schema
   storage --> schema
-  storage --> edid
+  storage --> fileid
   raw[storage/raw] --> storage
   raw --> fileparse
   raw --> earthscope
@@ -89,16 +96,18 @@ Iceberg / CSV / Parquet ── scan ──────────────�
 A `Reader` yields many `Batch`es per table (one per raw file, or one per
 stream-hour from Iceberg); `convert.Run` hands each to a `Writer`.
 
-## `edid`: identity
+## `fileid`: identity
 
-`Scope` (network/station/campaign), `LogSource`, and stream and derived EDID
-construction. A log source is a (file type, name) pair: RANGEA in NOV000 and
+`Scope` (network/station/campaign), `LogSource`, `Stream` and derived EDID
+construction, and every file type, log type and log source name. A log
+source is a (file type, log type) pair: RANGEA in NOV000 and
 RANGEA in QCPIN are different log sources with different stream EDIDs.
 
 ```go
+// package fileid
 type LogSource struct {
-    FileType string // e.g. "TCVR00"
-    Name     string // e.g. "RANGE_RESULT"; "RANGECMPB_1" for a second antenna
+    FileType InputFileType // e.g. "TCVR00"
+    LogType  LogType       // e.g. "TCVRRANGE"; "RANGECMPB_1" for a second antenna
 }
 var AllLogSources = LogSource{} // zero value: every source that feeds the table
 ```
@@ -160,19 +169,23 @@ table and field), so a bad declaration fails every test and every run at init.
 A table whose schema another library owns uses `schema.DefineExternal` with its
 own builder; `gnss_observations` is the one.
 
-Then list the definition in a database in `earthscope/databases.go` and declare
+Declare the struct and definition in `schema/tables.go`, then list the
+definition in a database in `earthscope/databases.go` and declare
 its ref in `refs.go` (`L0INSPVA = GNSSA_L0.Ref(INSPVATable.Def())`). Code
 refers to tables by these ref vars, never by an inline `Ref` or a hand-built
 `TableRef`. `earthscope.CheckDefinitions` checks the refs against the
 databases.
 
-## `earthscope`: the singletons
+## `schema` and `earthscope`: the declarations
 
-Files: `doc.go`, `tables_l0.go` and `tables_products.go` (structs and definitions),
-`observations.go`, `databases.go` (`GNSSA_L0`, `GNSSA_L1`, `GNSSA_L2`, `SFG`),
-`refs.go` (the `L0...`, `L2...` refs and `Refs`), `logsources.go`,
-`filetypes.go` and `names.go` (file-type, log and product names such as
-`FileTypeNOV000`, `LogINTGRPLY`, `ProductPRIDE`), `checks.go`.
+`schema`: `tables.go` (each table's row struct and definition, Level 0 then
+products) and `observations.go` (`GNSSObs`, gnsstools' observations table and
+its builder).
+
+`earthscope`: `databases.go` (`GNSSA_L0`, `GNSSA_L1`, `GNSSA_L2`, `SFG`),
+`refs.go` (the `L0...`, `L2...` refs and `Refs`) and `checks.go`. File-type,
+log and product names (`FileTypeNOV000`, `LogINTGRPLY`, `ProductPRIDE`) and
+the log sources are in `fileid`.
 
 Deployment settings (warehouses, region, Glue IDs, the `dev_` prefix) are not
 here: they are flags.
@@ -189,78 +202,74 @@ call to it and drop the temporary catalog.
 Turns **one file into rows**. A format package exports one `Parse` (CTD's
 package has `ParseCTD` and `ParseSeabird`, one per format) that reads the file
 once and returns every row it holds, of every row type, in a
-`parsed.ParseResults` keyed by row type and log source; it never sees a scope,
+`fileparse.ParseResults` keyed by row type and log source; it never sees a scope,
 an EDID or Arrow.
 
 ```go
-func Parse(path string) (parsed.ParseResults, error)
+func Parse(path string) (fileparse.ParseResults, error)
 
-func Add[R parsed.Row](res *parsed.ParseResults, rows ...R)              // each row under its own LogSource
-func Get[R parsed.Row](res parsed.ParseResults) map[edid.LogSource][]R
-func Rows[R parsed.Row](res parsed.ParseResults, src edid.LogSource) []R // one source, or AllLogSources
+func AddAll[R fileparse.Row](res *fileparse.ParseResults, rows []R)           // each row under its own LogSource
+func Get[R fileparse.Row](res fileparse.ParseResults) map[fileid.LogSource][]R
+func Rows[R fileparse.Row](res fileparse.ParseResults, src fileid.LogSource) []R // one source, or AllLogSources
 ```
 
-The registry is a map by file type, then gnssa_l0 table name. `Rows` pairs
-a format's `Parse` with one table, taking that table's row type from the
-results:
+The registry is one parser per file type. Which tables a file type feeds is
+declared once, in each table's `Sources`; `Tables` reads it from there, and
+`Build` makes one table from a parse, finding the table's rows by its row type
+(`TableDef.RowType`):
 
 ```go
-var Registry = map[string]map[string]ParseFunc{
-    earthscope.FileTypeNOV000: {
-        "gnss_observations": Rows(earthscope.GNSSObsTable, nov000.Parse),
-        "inspva":            Rows(earthscope.INSPVATable, nov000.Parse),
-        "insstdev":          Rows(earthscope.INSSTDEVTable, nov000.Parse),
-    },
+var Parsers = map[fileid.InputFileType]func(path string) (fileparse.ParseResults, error){
+    fileid.FileTypeNOV000: nov000.Parse,
     // ...
 }
-func Lookup(fileType, table string) (Parser, bool) // one entry, resolved to its gnssa_l0 ref
-func ForFileType(fileType string) []Parser         // every table of a file type, in gnssa_l0 order
-func For(path string) ([]Parser, error)            // by file name; ErrUnknownFileType if none
-func FileTypes() []string
-func (p Parser) Parse(path string, src edid.LogSource, scope edid.Scope) (arrow.Table, error)
+func Tables(fileType fileid.InputFileType) []schema.TableRef // tables whose Sources name it, home database, catalog order
+func Build(res fileparse.ParseResults, ref schema.TableRef, src fileid.LogSource, scope fileid.Scope) (arrow.Table, error)
+func For(path string) (fileid.InputFileType, error)          // by file name; ErrUnknownFileType if none
 ```
 
 Rules:
 
-1. `src` selects one log source, or `edid.AllLogSources` for every one in the
+1. `src` selects one log source, or `fileid.AllLogSources` for every one in the
    file that feeds the table. Rows carry their `LogSource`; `Build` stamps
    `stream_edid` from scope plus it.
-2. A log source not in the table's `Sources` for this file type is an error
-   before the file is opened (wrapping `ErrUnknownLogSource`). `Parse` also
-   fails if the rows built carry a stream no declared source accounts for.
-3. `Parse` reads a file once for all its tables, but `Parser.Parse` (one
-   table) calls it per table, so a file feeding several tables through the
-   registry is still read once per table. A caller that wants one read calls
-   the format's `Parse` and builds each table from the results. Each format's
-   low-level decoder is a private helper under its `Parse`.
+2. A log source not in the table's `Sources` for the parsed file's type is an
+   error wrapping `ErrUnknownLogSource`. With every log source, `Build` also
+   fails if the parse holds rows of the table's type from a log source no
+   declared source accounts for.
+3. A file is read once for all its tables: the raw Reader calls the file
+   type's parser once, hashes the file once, then calls `Build` for each
+   selected table. Each format's low-level decoder is a private helper under
+   its `Parse`.
 4. A parser that gets a source time on the GPS scale converts it to UTC before
    filling the row; `Build` does no time-scale conversion.
-5. `CheckRegistry` checks that each key names the table its `Rows` builds, and
-   that every (file type, table) implied by any table's `Sources` has an
-   entry, and vice versa. The diagram in `pkg/README.md` is
-   generated from those `Sources` (`go run ./dev/gen_readme`).
+5. `CheckRegistry` checks that every file type a table's `Sources` name has a
+   parser and a name pattern, that every parser's file type is named by some
+   table, and that every table a parser feeds has a row type. The diagram in
+   `pkg/README.md` is generated from those `Sources` (`go run ./dev/gen_readme`).
 
-Layout: `fileparse/` holds the registry and file-type detection (`Patterns`,
-`For`); one subpackage per format (`tcvr00`, `dfop00`, `nov770`, `nov000`,
+Layout: `fileparse/registry` holds the registry and file-type detection
+(`Patterns`, `For`); one subpackage per format (`tcvr00`, `dfop00`, `nov770`, `nov000`,
 `qcpin`, `gnss00`, `ahrs00`, `ctd` for CTD and SEABIRD) and shared
-decoders (`novatel`, `internal/gpsa`, `internal/sv3`, `internal/rowutil`).
+decoders (`novatel`, `utils/gpsa`, `utils/sv3`, `utils/rowutil`).
 Format notes are in `pkg/fileparse/log_sources.md` and `novatel770.md`.
 
 ## `storage`: the Reader/Writer contract and its backends
 
 ```go
 type Selection struct {
-    Scope      edid.Scope
+    Scope      fileid.Scope
     Tables     []schema.TableRef
-    LogSources []edid.LogSource // empty = all
+    LogSources []fileid.LogSource // empty = all
     Columns    []string         // empty = all
     Window     *Window          // optional time window; nil = unbounded
+    FileNames  []string         // rows whose file_name is one of these; empty = any
 }
 
 type Batch struct {
     Ref    schema.TableRef
     Table  arrow.Table
-    Source *SourceFile // raw file path + SHA-256; nil when not from a raw file
+    Source *SourceFile // raw file path, SHA-256 and file type; nil when not from a raw file
     Err    error       // set: this piece failed; Table is nil
 }
 
@@ -270,8 +279,8 @@ type Reader interface {
 }
 type Writer interface {
     Accepts(schema.TableRef) bool
-    Write(ctx context.Context, b Batch) ([]Output, error) // many calls per table
-    Close() error
+    Write(ctx context.Context, b Batch) error // many calls per table
+    Close() ([]Output, error)                 // everything written, in order
 }
 ```
 
@@ -279,10 +288,19 @@ type Writer interface {
 is skipped, not a failure. A failure confined to one batch is reported for that
 batch and does not stop the run. Calling `yield` hands it the batch's `Table`:
 the Reader neither uses nor releases it afterwards (`convert.Run` releases it
-once the Writer returns). A Writer reports outputs through `Write`'s return
-value or an `Outputs() []Output` method that `convert.Run` calls after `Close`,
-not both. `Selection.Filter` and `StreamMatcher` turn a selection into the row
-filter and stream test the Readers apply.
+once the Writer returns). A Writer reports what it wrote only from `Close`
+(the Iceberg Writer one output per commit, in commit order).
+`Selection.Filter` and `StreamMatcher` turn a selection into the row filter and
+stream test the Readers apply.
+
+One `Selection` serves every Reader. A Reader that cannot serve a field refuses
+it, before reading, through `Selection.Check(reader, serves...)`; it never
+ignores one. Every Reader serves `Scope`, `Tables` and `LogSources` with a
+`LogType`; Iceberg serves every field; the files Reader also serves `Columns`
+and file-type-only `LogSources`; the raw Reader nothing more. The refusal, and
+a Writer that cannot hold its rows together (`rinex.ErrMultipleStreams`), wrap
+`storage.ErrSelection`; `convert.Run` records either as a `usage` error, so the
+caller narrows the selection.
 
 Provenance lives here: `SourceFile`, `HashFile`, and the snapshot/metadata
 keys `PropSourceFile` (`sfg.source-file`), `PropSourceSHA256`
@@ -300,6 +318,17 @@ for several), written by `SourceProps` and read back by `SourcesOf`.
   batch's time span (idempotent re-ingest) and records `Source` in the
   snapshot; a batch with no `Source` records none. Local and Glue are one
   implementation with different `Config`s.
+- **Commits are gathered** (`Adapter`). `Write` checks a batch and keeps
+  it; a table's batches are committed together, as one overwrite whose
+  filter is each batch's own streams and spans, when `flushRows` (8 million)
+  rows wait and at `Close`. A batch that overlaps in time one already
+  waiting, for the same stream, is committed after it, so the later still
+  replaces the earlier. Each table has its own committer: tables write
+  their data files at the same time, one table's commits stay in order, and
+  the catalog update itself is one at a time (`Iceberg.updating`; SQLite
+  allows no more). A commit that finds the table changed by
+  another writer is rebuilt on the reloaded table, up to three times. A failed commit is `Close`'s error, so the run is
+  partial; its inputs are still listed `ok`, because they were parsed.
   Accessors for tests and tools: `Namespace(database)`,
   `SnapshotProperties(ctx, ref)`, `StreamRows(ctx, ref)`.
 - **Time sanity before a replace.** The replaced span is each stream's
@@ -308,23 +337,40 @@ for several), written by `SourceProps` and read back by `SourcesOf`.
   computation rejects a time before 1980-01-06T00:00:00Z (GPS time zero) or
   after now+24h with an error naming the stream, column and value. The batch
   fails (the run is partial or fatal); its rows are not dropped silently.
-- **Files Writer:** one file per table and output name,
-  `<dir>/<database>/<table>/<name>.<ext>`, the name being the source file's
-  name without its extension (`part-00000` with no source). Each file is
-  written to a temporary file and renamed into place at `Close`; empty batches
-  write nothing; outputs come from `Outputs()` after `Close`. The files Reader
-  reads the same layout back. A Parquet file keeps its batches' `Source` in its
-  key-value metadata and the Reader restores it; CSV cannot, so CSV-read
-  batches have `Source = nil`.
+- **Files Writer:** `files.NewWriter(dir, format, opts...)`. With
+  `files.Named(scope, prefix)`, what the CLI uses, it writes one file per
+  table directly in `dir`, named
+  `[<prefix>_]<NET>[.<STA>[.<CAMP>]].<table>.<first>-<last>.<ext>`: the scope
+  as given and the span of the rows written, by the table's `TimeColumn`, in
+  UTC to the minute. Without it, one file per table and source file,
+  `<dir>/<database>/<table>/<name>.<ext>` (`part-00000` with no source), the
+  layout the files Reader reads back. Each file is written to a temporary
+  file and renamed into place at `Close`, replacing a file of the same name;
+  empty batches write nothing; outputs come from `Close`. A Parquet file
+  keeps its batches' `Source` in its key-value metadata and the Reader
+  restores it; CSV cannot, so CSV-read batches have `Source = nil`.
+- **Stream Writer:** `files.NewStreamWriter(out, empty)` writes one table as
+  one Arrow IPC stream (the streaming format) to `out` as batches arrive: the
+  `arrow` sink, on standard output. It accepts the first table it is asked
+  about and refuses any other. When no rows arrive, `Close` still sends
+  `empty`, the table's schema with the selected columns, so a reader always
+  gets the schema. Its one output has kind `arrow` and path `-`.
 - **Raw Reader:** honours `Tables`, `LogSources` with a `Name`, and `Scope`
-  (which stamps the rows); a `Window`, `Columns` or a `LogSource` without a
-  `Name` is an error from `Read`. Options: `Types`, `MaxFiles`, `Workers`,
-  `AsGiven`.
-- **RINEX Writer:** `rinex.NewWriter(dir, settings, moduloMillis)` converts
+  (which stamps the rows); it refuses the rest (`Selection.Check`). It parses
+  each file once and builds each of its tables from that parse; a file that
+  fails to parse is one failed batch per table. Each batch's `Source` carries
+  the file type it was read as. Options: `Types`, `MaxFiles`, `Workers`,
+  `AsGiven`; and `Table`, which reads Parquet or CSV files of one table as
+  they are, or with `Stdin(in)` and the input `-` its rows as one Arrow IPC
+  stream (`ingest --stdin`). `NewReader` reads that stream's schema and fails
+  unless it has exactly the table's columns and types, in any order; the
+  batch's `Source` is the path `-` with no hash.
+- **RINEX Writer:** `rinex.NewWriter(dir, settings, moduloMillis, prefix)`
+  (files named `[<prefix>_]<RINEX 3 name>`) converts
   Arrow to gnsstools epochs with `rinex.ToEpochs`. A RINEX file holds one
   antenna's stream: a batch of a different stream makes `Write` return an
-  error wrapping `rinex.ErrMultipleStreams` (pick one with
-  `Selection.LogSources`). It holds epochs until `Close`, so de-duplication and
+  error wrapping `rinex.ErrMultipleStreams`, a `storage.ErrSelection` (pick
+  one with `Selection.LogSources`); it then writes nothing. It holds epochs until `Close`, so de-duplication and
   cycle-slip flagging work across files, then writes daily files.
 
 ### Connecting to a catalog
@@ -357,10 +403,9 @@ shots := earthscope.SFG.Only(earthscope.L0TWTT, earthscope.L0INSPVA)
 
 // AWS Glue. Credentials come from the AWS default chain; the warehouse is the
 // S3 prefix new tables are placed under.
-glue, err := iceberg.NewGlue(ctx, "s3://my-bucket/sfg", shots,
-    iceberg.Region("us-east-2"),
-    // iceberg.CatalogID("123456789012"), // another account's Glue catalog
-)
+glueCfg := iceberg.GlueConfig("s3://my-bucket/sfg").WithRegion("us-east-2")
+// glueCfg.CatalogID = "123456789012" // another account's Glue catalog
+glue, err := iceberg.New(ctx, glueCfg, shots)
 if err != nil { ... }
 defer glue.Close()
 
@@ -369,76 +414,109 @@ local, err := iceberg.NewLocal(ctx, "./warehouse", shots, iceberg.Create())
 if err != nil { ... }
 defer local.Close()
 
-// From a flag, any kind of catalog:
-cfg, err := iceberg.ParseConfig("prod-rest", "")
-rest, err := iceberg.New(ctx, cfg, shots)
+// Any other kind of catalog: fill in a Config (the CLI does, from the SFG
+// catalog configuration file).
+rest, err := iceberg.New(ctx, iceberg.Config{Kind: iceberg.REST, Name: "prod-rest", URI: uri}, shots)
 ```
 
-Options: `Create`, `Region`, `CatalogID`, `DatabasePrefix`, `Properties`
-(added to every snapshot's summary).
+Where the catalog is (region, account, database names) is the `Config`'s
+(`WithRegion`, `CatalogID`, `Databases`). Options are only how to connect and
+write: `Create` and `Properties` (added to every snapshot's summary).
 
-**Development databases.** `iceberg.DatabasePrefix("dev_")` (or
-`Config.DatabasePrefix`) makes the code's `gnssa_l0` the Iceberg namespace
-`dev_gnssa_l0`. Pair it with a separate warehouse such as
-`s3://<bucket>/sfg-dev` so testing against real Glue never touches production.
-The prefix is part of *where*: definitions and refs never change. On the CLI
-it is `--database-prefix dev_` for `sfg iceberg`, and
-`--source-database-prefix` / `--sink-database-prefix` for `sfg convert`.
+**Development databases.** `Config.Databases` maps a declared schema to the
+catalog namespace that holds it: `{"gnssa_l0": {Namespace: "dev_gnssa_l0"}}`
+makes the code's `gnssa_l0` the Iceberg namespace `dev_gnssa_l0`; a schema not
+in the map lives in the namespace of its own name. Pair it with a separate
+warehouse such as `s3://<bucket>/sfg-dev` so testing against real Glue never
+touches production. The mapping is part of *where*: definitions and refs
+never change. On the CLI it is the catalog entry's `databases:` in the SFG
+configuration, and `--database dev_gnssa_l0` names the database as the
+catalog does.
 
 ```go
-dev, err := iceberg.NewGlue(ctx, "s3://my-bucket/sfg-dev", earthscope.SFG,
-    iceberg.Region("us-east-2"), iceberg.DatabasePrefix("dev_"), iceberg.Create())
+devCfg := iceberg.GlueConfig("s3://my-bucket/sfg-dev").WithRegion("us-east-2")
+devCfg.Databases = map[string]iceberg.Database{"gnssa_l0": {Namespace: "dev_gnssa_l0"}}
+dev, err := iceberg.New(ctx, devCfg, earthscope.SFG.Only(earthscope.GNSSA_L0.Refs()...), iceberg.Create())
 ```
 
 **Warehouse guard.** With `Create()` and a warehouse set, `iceberg.New` first
-loads (changing nothing) the tables the catalog already holds and requires each
+opens (changing nothing) the tables the catalog already holds and requires each
 table's location to lie under the warehouse. A table elsewhere is an error
-naming the table, its location and the warehouse, suggesting
-`--database-prefix`, before anything is created or evolved. It stops
-`--warehouse s3://.../sfg-dev` without `--database-prefix dev_` from evolving
-the production `gnssa_l0` tables.
+naming the table, its location and the warehouse, suggesting a `databases:`
+mapping, before anything is created or evolved. It stops a development
+warehouse given without its database names from evolving the production
+`gnssa_l0` tables.
 
-On the command line: `--catalog local|glue|<name>` plus `--warehouse`
-(`sfg iceberg`), or `--source-catalog`/`--sink-catalog` plus
-`--source-uri`/`--sink-uri` (`sfg convert`); tables are chosen with `--table`.
+On the command line: `--catalog <name>` and `--database <name>`, both resolved
+through the SFG catalog configuration (`--config` or `$SFG_CONFIG`); tables are
+chosen with `--table`, by bare name.
 
 ## `rinexqc`
 
 `rinexqc.Analyze(path, rinexqc.Options{GapMinSec: ...}) (Report, error)` reads
 a RINEX observation file through gnsstools' `rinex.NewScanner`;
-`Report.String()` formats it. `sfg rnxqc` is flags and a call to it.
+`Report.String()` formats it as text, and its JSON form is the `.qc.json`
+report. `sfg rinex qc` and `sfg rinex export --qc` analyse each file once
+(`cmd/sfg/qc.go`) and write the report, the `rinex_qc` rows, or both.
+`rinexqc.Rows(report)` makes its `rinex_qc` rows of the `RINEXQC` product, and
+`rinexqc.Parse` is the parser registry's entry for `*O.rnx` files, so
+`sfg ingest --database gnssa_l1 --table rinex_qc` checks RINEX files
+into Level 1.
 
 ## `convert`: the runner
 
 `convert.Run(ctx, reader, writer, sel) (*Result, error)` connects one `Reader`
 to one `Writer`: it validates up front (`Writer.Accepts` for every table the
 Reader will yield; a refusal is an error wrapping `ErrUsage`), runs the
-batches, and collects per-batch status and `Output`s into a `Result` (the
-`--result` JSON, `ResultSchema` 1). `ExitCode(res, err)` gives the exit code:
+batches, and collects per-batch status and the Writer's `Output`s (from
+`Close`) into a `Result` (the
+`--result` JSON, `ResultSchema` 2). `Result.Finish(err, elapsed)` records how
+the run ended: `exit_code`, `status` (`ok`, `failed`, `usage` or `partial`,
+one per exit code) and `elapsed_ms`. `ExitCode(res, err)` gives the exit code:
 `ExitOK` 0; `ExitFatal` 1 (a fatal error, or nothing was written); `ExitUsage`
 2; `ExitPartial` 3 (some batches failed, others were written).
 
-A Reader that yields no batch has matched nothing: the run records "selection
-matched no rows" and is `ExitFatal`; so is a run whose every input was skipped
+A Reader that yields no batch, into a Writer that writes nothing, has matched
+nothing: the run records "selection matched no rows" and is `ExitFatal` (an
+Arrow stream of no rows still sends the schema, so it succeeds); so is a run whose every input was skipped
 ("no recognised input files"). A raw file that parses to zero rows still yields
 a batch, so it is a success. A Writer whose `Close` fails is `ExitFatal` when
 nothing was written, else `ExitPartial`. `convert` imports only `storage`.
 
 ## `cmd/sfg`: the CLI
 
-Flag parsing and backend choice, and nothing else. `spec.go` holds `Spec`
-(one conversion as given on the command line), `CheckFlags`, `ParseScope` and
-`CheckLogSource`; `plan.go` holds `Conversion` (`NewConversion` checks a `Spec`
-and builds its Reader and Writer; `Run` opens an Iceberg one only then, so
-nothing connects before the flags are checked). Every command that moves
-data builds a Reader and a Writer and calls `convert.Run`: `convert` takes both
-from flags, while `iceberg ingest`, `iceberg export`, `rinex` and `level0
-rinex` pick them for the everyday paths (`sfg rinex` is a raw or Iceberg Reader
-into the RINEX Writer). `iceberg build`, `rnxqc` and `crinex` don't move rows.
-Flags, exit codes, the `--result` JSON and the output layout are the contract
-with the Python caller (`novatel_level0_operations.py`, which runs
-`sfg convert --source raw --sink files --table-format parquet` and reads
-`<out>/gnssa_l0/<table>/*.parquet`).
+Flag parsing and backend choice, and nothing else. The verbs are `ingest`,
+`parse`, `export` (`verbs.go`), `rinex export`, `rinex qc` (`rinex.go`) and
+`convert` (`convert.go`); a flag has one name and meaning on all of them, and
+shorthands (`--dir`, `--prefix`, `--id`, `--nprocs`, `--catalog CAT:DB[:TABLE]`)
+are rewritten to the long flags, so the command line recorded is the long form.
+
+Every verb is a **resolver** (`resolveIngest`, `resolveRINEXQC`, ...): it
+turns its flags and the catalog configuration into a `Job` and lists what it
+inferred. `job.go` holds the `Job` (source, select, sink, exec, and the
+catalog block copied whole from the configuration by `catalogBlock`), its
+loader (`loadJob`: JSON or YAML, every key present) and its YAML form.
+`exec.go` runs a Job: `Job.prepare` checks it, connecting to nothing, and
+returns the run for its pair of source and sink kinds. `ingest`, `parse` and
+`export` are a raw or Iceberg Reader into the Iceberg, files or Arrow stream
+Writer; `rinex export` a raw or Iceberg Reader into the RINEX Writer, then the
+QC and compression of each file; all call `convert.Run`. `rinex qc` (`qc.go`)
+builds the `rinex_qc` rows of the files it checked and sends them through
+`convert.Run` too. `convert` and `iceberg build` don't move rows. `spec.go`
+holds the checks of a raw and of an Iceberg source (`checkRawSource`,
+`checkIcebergSource`), `ParseScope` and `CheckLogSource`.
+
+`render.go` is the inverse of the resolvers: `render(job, config)` is the
+long-form verb command that makes the Job, which is what the Result records
+as `command`. `run.go` holds `sfg run -f` (a Job document, strictly), `sfg
+plan` (a verb's Job, or its command, without running it) and `sfg schema`
+(the JSON Schemas, generated from the Go types).
+
+`result.go` is the one path every run takes (`reported`, `execute`): resolve,
+refuse what was inferred under `--strict`, prepare, print the plan or run,
+log, and write the Result to `--result`. Flags, the Job, exit codes, the
+`--result` JSON and the output file names are the contract with the Python
+SDK (`earthscope_sfg_tools.sfg`).
 
 ## Notes and limits
 

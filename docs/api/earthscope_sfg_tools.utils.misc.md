@@ -2,7 +2,7 @@
 
 `earthscope_sfg_tools.utils.misc`
 
-_No docstring._
+Miscellaneous lightweight utility functions.
 
 ## `listify(value)`
 
