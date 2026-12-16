@@ -21,7 +21,7 @@ catalog : pyiceberg Catalog
 
 **Methods**
 
-### `Level0Reader.read(self, table: str, scope: earthscope_sfg_tools.datamodels.iceberg.schemas._base.Scope, start: datetime.datetime | str | None = None, end: datetime.datetime | str | None = None, *, columns: collections.abc.Iterable[str] | None = None, file_type: str | None = None, log_source: str | None = None, streams: collections.abc.Iterable[str] | None = None, where: pyiceberg.expressions.BooleanExpression | None = None) -> pandas.core.frame.DataFrame`
+### `Level0Reader.read(self, table: str, scope: earthscope_sfg_tools.sfg.models.Scope, start: datetime.datetime | str | None = None, end: datetime.datetime | str | None = None, *, columns: collections.abc.Iterable[str] | None = None, file_type: str | None = None, log_source: str | None = None, streams: collections.abc.Iterable[str] | None = None, where: pyiceberg.expressions.BooleanExpression | None = None) -> pandas.core.frame.DataFrame`
 
 Rows of a Level 0 table for one scope and UTC window, sorted by time.
 
@@ -44,10 +44,6 @@ streams : iterable of str, optional
 where : pyiceberg expression, optional
     An extra row filter.
 
-### `Level0Reader.table_def(self, name: str) -> earthscope_sfg_tools.datamodels.iceberg.schemas._base.TableDef`
-
-_No docstring._
-
 
 ## `open_catalog(warehouse: str | pathlib.Path, *, type: str = 'sql', region: str | None = None) -> pyiceberg.catalog.Catalog`
 
@@ -61,6 +57,6 @@ type : {"sql", "glue"}
 region : str, optional
     AWS region for Glue; the AWS default chain otherwise.
 
-## `stream_edid(scope: earthscope_sfg_tools.datamodels.iceberg.schemas._base.Scope, file_type: str, log_source: str) -> str`
+## `stream_edid(scope: earthscope_sfg_tools.sfg.models.Scope, file_type: str, log_source: str) -> str`
 
 The stream EDID of a Level 0 stream: network.station.campaign.file_type.log_source.

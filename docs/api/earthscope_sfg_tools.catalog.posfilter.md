@@ -80,7 +80,7 @@ default rejects entirely.
 | `distance_limit` | `float` |  |
 | `harmonic_mean_start_depth` | `float` |  |
 
-## `export_posfilter(reader: earthscope_sfg_tools.catalog.reader.Level0Reader, site: earthscope_sfg_tools.catalog.site.PosfilterSite, scope: earthscope_sfg_tools.datamodels.iceberg.schemas._base.Scope, out_dir: str | pathlib.Path, *, positions: str = 'DFOP00', sound_speed: bool = True, solver: earthscope_sfg_tools.catalog.posfilter.SolverOptions | None = None, position_sigmas: str | None = None) -> earthscope_sfg_tools.catalog.posfilter.ExportSummary`
+## `export_posfilter(reader: earthscope_sfg_tools.catalog.reader.Level0Reader, site: earthscope_sfg_tools.catalog.site.PosfilterSite, scope: earthscope_sfg_tools.sfg.models.Scope, out_dir: str | pathlib.Path, *, positions: str = 'DFOP00', sound_speed: bool = True, solver: earthscope_sfg_tools.catalog.posfilter.SolverOptions | None = None, position_sigmas: str | None = None) -> earthscope_sfg_tools.catalog.posfilter.ExportSummary`
 
 Export a GNATSS posfilter run for ``site``'s window into ``out_dir``.
 
@@ -112,7 +112,7 @@ Returns
 -------
 ExportSummary
 
-## `gnatss_config(site: earthscope_sfg_tools.catalog.site.PosfilterSite, scope: earthscope_sfg_tools.datamodels.iceberg.schemas._base.Scope, out_dir: pathlib.Path, *, internal_delays: dict[str, float], solver: earthscope_sfg_tools.catalog.posfilter.SolverOptions | None = None) -> dict`
+## `gnatss_config(site: earthscope_sfg_tools.catalog.site.PosfilterSite, scope: earthscope_sfg_tools.sfg.models.Scope, out_dir: pathlib.Path, *, internal_delays: dict[str, float], solver: earthscope_sfg_tools.catalog.posfilter.SolverOptions | None = None) -> dict`
 
 The GNATSS configuration for an export in ``out_dir``.
 

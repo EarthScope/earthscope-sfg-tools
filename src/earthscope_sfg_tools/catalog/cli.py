@@ -16,7 +16,7 @@ import logging
 import sys
 from pathlib import Path
 
-from ..datamodels.iceberg.schemas import Scope
+from ..sfg.models import Scope
 from ..datamodels.metadata.earthscope.site import Site
 from .posfilter import SolverOptions, export_posfilter
 from .reader import Level0Reader, open_catalog

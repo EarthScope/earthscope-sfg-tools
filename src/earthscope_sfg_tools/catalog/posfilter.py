@@ -43,7 +43,7 @@ import numpy as np
 import pandas as pd
 from pymap3d import ecef2geodetic, geodetic2ecef
 
-from ..datamodels.iceberg.schemas import Scope
+from ..sfg.models import Scope
 from .reader import EDID_SEP, Level0Reader
 from .site import PosfilterSite
 from .timescales import gps_week_tow, utc_to_j2000

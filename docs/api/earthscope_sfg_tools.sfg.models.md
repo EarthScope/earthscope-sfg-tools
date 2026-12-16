@@ -192,13 +192,6 @@ scope (``export``); every command that stamps rows needs all three.
 | `station` | `str \| None` |  |
 | `campaign` | `str \| None` |  |
 
-**Methods**
-
-### `Scope.as_columns(self, names: 'tuple[str, str, str]' = ('Network', 'Station', 'Campaign')) -> 'dict[str, str]'`
-
-Scope values keyed by the (network, station, campaign) column names.
-
-
 ## class `Stream`
 
 _No docstring._

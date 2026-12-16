@@ -14,8 +14,8 @@ from pathlib import Path
 
 import pandas as pd
 from pyiceberg.catalog import Catalog, load_catalog
+from pyiceberg.exceptions import NoSuchTableError
 from pyiceberg.expressions import (
-    AlwaysTrue,
     And,
     BooleanExpression,
     EqualTo,
@@ -25,11 +25,19 @@ from pyiceberg.expressions import (
     StartsWith,
 )
 
-from ..datamodels.iceberg.schemas import LEVEL0_TABLES, Scope, TableDef
+from ..sfg.models import Scope
 from .timescales import as_utc, gps_minus_utc
 
-# Column each Level 0 table's time window filters on; "time" otherwise.
-_TIME_COLUMN = {"travel_times": "T_transmit", "gnss_observations": "time_gpst"}
+# Catalog namespace (database) of the Level 0 tables.
+LEVEL0_NAMESPACE = "gnssa_l0"
+
+# Column each Level 0 table's time window filters on; "time" otherwise. The
+# table definitions are the Go binary's (``sfg schema``), not Python's.
+_TIME_COLUMN = {
+    "travel_times": "T_transmit",
+    "gnssa_community_standard": "T_transmit",
+    "gnss_observations": "time_gpst",
+}
 
 
 def open_catalog(
@@ -85,13 +93,6 @@ class Level0Reader:
 
     def __init__(self, catalog: Catalog):
         self.catalog = catalog
-        self._defs = {d.name: d for d in LEVEL0_TABLES}
-
-    def table_def(self, name: str) -> TableDef:
-        try:
-            return self._defs[name]
-        except KeyError:
-            raise KeyError(f"no Level 0 table {name!r}") from None
 
     def read(
         self,
@@ -127,9 +128,18 @@ class Level0Reader:
         where : pyiceberg expression, optional
             An extra row filter.
         """
-        tdef = self.table_def(table)
+        if scope.station is None or scope.campaign is None:
+            raise ValueError(f"Level0Reader.read needs a full scope, got {scope}")
+        try:
+            tbl = self.catalog.load_table(f"{LEVEL0_NAMESPACE}.{table}")
+        except NoSuchTableError:
+            raise KeyError(f"no Level 0 table {table!r}") from None
         tcol = _TIME_COLUMN.get(table, "time")
-        expr = self._scope_filter(tdef, scope)
+        # Every Level 0 stream EDID starts network.station.campaign.
+        expr: BooleanExpression = StartsWith(
+            "stream_edid",
+            EDID_SEP.join((scope.network, scope.station, scope.campaign, "")),
+        )
         if log_source is not None and file_type is None:
             raise ValueError("log_source needs file_type")
         if file_type is not None:
@@ -153,20 +163,9 @@ class Level0Reader:
                 expr = And(expr, op(tcol, t.isoformat()))
         if where is not None:
             expr = And(expr, where)
-        tbl = self.catalog.load_table(f"{tdef.namespace}.{tdef.name}")
         df = tbl.scan(
             row_filter=expr, selected_fields=tuple(columns) if columns else ("*",)
         ).to_pandas()
         if tcol in df.columns:
             df = df.sort_values(tcol, kind="stable").reset_index(drop=True)
         return df
-
-    @staticmethod
-    def _scope_filter(tdef: TableDef, scope: Scope) -> BooleanExpression:
-        if tdef.name == "gnss_observations":
-            # gnsstools layout: no scope columns; the scope leads stream_edid.
-            prefix = EDID_SEP.join((scope.network, scope.station, scope.campaign, ""))
-            return StartsWith("stream_edid", prefix)
-        if all(n in (c.name for c in tdef.columns) for n in tdef.scope_names):
-            return tdef.scope_filter(scope.network, scope.station, scope.campaign)
-        return AlwaysTrue()

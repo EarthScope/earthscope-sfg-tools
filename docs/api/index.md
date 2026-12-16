@@ -53,7 +53,6 @@ Click a file below to open its API page.
 
 ### General
 
-- [soundspeed_level0_operations](./earthscope_sfg_tools.seafloor_site_tools.soundspeed_level0_operations)
 - [soundspeed_operations](./earthscope_sfg_tools.seafloor_site_tools.soundspeed_operations)
 
 ## Sfg
@@ -68,7 +67,6 @@ Click a file below to open its API page.
 
 ### General
 
-- [sv3_level0_operations](./earthscope_sfg_tools.sonardyne_tools.sv3_level0_operations)
 - [sv3_operations](./earthscope_sfg_tools.sonardyne_tools.sv3_operations)
 - [sv3_qc_operations](./earthscope_sfg_tools.sonardyne_tools.sv3_qc_operations)
 

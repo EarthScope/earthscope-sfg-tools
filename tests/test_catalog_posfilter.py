@@ -26,7 +26,7 @@ from earthscope_sfg_tools.catalog.posfilter import (
 )
 from earthscope_sfg_tools.catalog.site import PosfilterSite, PosfilterTransponder
 from earthscope_sfg_tools.catalog.timescales import utc_to_j2000
-from earthscope_sfg_tools.datamodels.iceberg.schemas import Scope
+from earthscope_sfg_tools.sfg.models import Scope
 from pymap3d import ecef2geodetic
 
 SCOPE = Scope("cascadia-gorda", "NBR1", "2025_A_1126")

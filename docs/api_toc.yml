@@ -45,7 +45,6 @@
           children:
             - title: General
               children:
-                - file: docs/api/earthscope_sfg_tools.seafloor_site_tools.soundspeed_level0_operations.md
                 - file: docs/api/earthscope_sfg_tools.seafloor_site_tools.soundspeed_operations.md
         - title: Sfg
           children:
@@ -58,7 +57,6 @@
           children:
             - title: General
               children:
-                - file: docs/api/earthscope_sfg_tools.sonardyne_tools.sv3_level0_operations.md
                 - file: docs/api/earthscope_sfg_tools.sonardyne_tools.sv3_operations.md
                 - file: docs/api/earthscope_sfg_tools.sonardyne_tools.sv3_qc_operations.md
         - title: Utilities
