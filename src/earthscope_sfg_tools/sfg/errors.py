@@ -6,10 +6,12 @@ from .models import Result
 
 
 class SfgError(Exception):
-    """``sfg`` failed (exit 1), or its output could not be read.
+    """``sfg`` failed (exit 1), its output could not be read, or a native
+    catalog read failed.
 
-    ``result`` is the run's Result when ``sfg`` wrote one; ``stderr`` is the
-    tail of its standard error.
+    ``result`` is the run's Result when ``sfg`` wrote one (``None`` for a
+    command that writes none, such as ``sfg schema``, and for a native
+    read); ``stderr`` is the tail of its standard error.
     """
 
     def __init__(self, message: str, result: Result | None = None, stderr: str = ""):
@@ -24,8 +26,8 @@ class SfgUsageError(SfgError):
 
 
 class SfgPartialError(SfgError):
-    """Some inputs failed (exit 3) on a call made with ``strict=True``.
-    ``result.failed`` lists them."""
+    """Some inputs failed (exit 3) on a call that returns tables, or that was
+    made with ``raise_on_partial=True``. ``result.failed`` lists them."""
 
 
 class BinaryNotFoundError(SfgError):

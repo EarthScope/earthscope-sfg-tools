@@ -35,18 +35,17 @@ This creates isolated environments under `.pixi/envs/`.
 
 ## Environments
 
-Three environments are available depending on what you need:
+Two environments are available depending on what you need:
 
 | Environment | Includes | Use when |
 |-------------|----------|----------|
-| `default` | Core Python deps | General development and testing |
-| `tiledb` | + TileDB | Working with TileDB storage |
-| `geolab` | + TileDB + Jupyter | Interactive exploration |
+| `default` | Core Python deps, Go, pyiceberg | General development and testing |
+| `geolab` | + Jupyter | Interactive exploration |
 
 Activate a specific environment:
 
 ```bash
-pixi shell -e tiledb
+pixi shell -e geolab
 ```
 
 ## The `sfg` binary
@@ -61,6 +60,21 @@ In a source checkout, build it with (Go 1.25+):
 ```bash
 pixi run build-go
 ```
+
+### Native catalog reads
+
+`Sfg.read_table` and `Sfg.read_tables` read a local catalog with pyiceberg
+when the `iceberg` extra is installed, and with `sfg export` otherwise; the
+rows and Arrow schema are the same either way. `sfg` still checks every read
+and resolves the catalog configuration, and reads that pyiceberg does not
+serve here (a time window, or a Glue, REST or SQL catalog) go to `sfg export`.
+`reader="go"` or `reader="native"` chooses explicitly.
+
+```bash
+uv pip install "earthscope-sfg-tools[iceberg]"
+```
+
+The pixi `default` environment includes it.
 
 ## Install with uv
 

@@ -40,7 +40,6 @@ Click a file below to open its API page.
 ### Parsing
 
 - [log_models](./earthscope_sfg_tools.datamodels.observationdata.parsing.log_models)
-- [ppp](./earthscope_sfg_tools.datamodels.observationdata.parsing.ppp)
 - [sv3_models](./earthscope_sfg_tools.datamodels.observationdata.parsing.sv3_models)
 
 ## NovAtel Tools
@@ -49,13 +48,6 @@ Click a file below to open its API page.
 
 - [novatel_ascii_operations](./earthscope_sfg_tools.novatel_tools.novatel_ascii_operations)
 - [rangea_parser](./earthscope_sfg_tools.novatel_tools.rangea_parser)
-- [utils](./earthscope_sfg_tools.novatel_tools.utils)
-
-## RINEX Tools
-
-### General
-
-- [metadata](./earthscope_sfg_tools.rinex_tools.metadata)
 
 ## Seafloor Site Tools
 

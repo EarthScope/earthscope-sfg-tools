@@ -1,109 +1,29 @@
 """Top-level metadata catalogs aggregating sites, networks, and stations."""
 
 import json
-from enum import Enum
 from pathlib import Path
 
-from pydantic import BaseModel, Field, field_serializer
+from pydantic import BaseModel, Field
 
 from .site import Site
 from .vessel import Vessel
 
 
-class CatalogType(Enum):
-    """Distinguishes a metadata catalog from a TileDB-data catalog."""
-
-    Data = "Data"
-    MetaData = "Meta-Data"
-
-
-class StationData(BaseModel):
-    """TileDB URIs for one station's observation data arrays."""
-
-    name: str = Field(..., description="The station's name")
-    shotdata: str = Field(default=None, description="The station's shotdata TileDB URI")
-    shotdata_pre: str = Field(default=None, description="Pre-update shotdata")
-    kinpositiondata: str = Field(
-        default=None, description="The station's RINEX derived position TileDB URI"
-    )
-    gnssobsdata: str = Field(
-        default=None, description="The station's raw gnss observables TileDB URI"
-    )
-    gnssobsdata_secondary: str = Field(
-        default=None, description="The station's secondary gnss observables TileDB URI"
-    )
-    imupositiondata: str = Field(
-        default=None, description="The station's position data TileDB URI"
-    )
-    acousticdata: str = Field(
-        default=None, description="The station's acoustic data TileDB URI"
-    )
-
-
 class NetworkData(BaseModel):
-    """A named network of stations (sites or data references)."""
+    """A named network of station sites."""
 
     name: str = Field(..., description="The network name")
-    stations: dict[str, StationData | Site] = Field(
+    stations: dict[str, Site] = Field(
         default={}, description="Stations in the network"
     )
 
 
 class MetaDataCatalog(BaseModel):
-    """Top-level catalog of all networks/stations, in metadata or data mode."""
+    """Top-level metadata catalog of all networks and their station sites."""
 
     name: str | None = Field(default="", description="The catalog name")
     networks: dict[str, NetworkData] = Field(default={}, description="Network catalog")
     info: str | None = Field(default="", description="Optional catalog meta")
-    type: CatalogType = Field(description="Catalog Type (meta-data or data)")
-
-    @classmethod
-    def load_data(
-        cls, path: str | Path | dict, name=None, info=None
-    ) -> "MetaDataCatalog":
-        """Load a data catalog from a path or dictionary.
-
-        Parameters
-        ----------
-        path : str | Path | dict
-            The path to the data file or a dictionary containing the data.
-        name : str, optional
-            The name of the catalog, by default None.
-        info : str, optional
-            Information about the catalog, by default None.
-
-        Returns
-        -------
-        MetaDataCatalog
-            The loaded data catalog.
-        """
-
-        if not isinstance(path, dict):
-            with open(path) as file:
-                raw_data = json.load(file)
-        else:
-            raw_data = path
-
-        return cls(
-            type=CatalogType.Data,
-            name=name,
-            info=info,
-            networks={
-                network_name: NetworkData(
-                    name=network_name,
-                    stations={
-                        station_id: StationData(
-                            name=station_id,
-                            shotdata=station_info.get("shotdata", ""),
-                        )
-                        for station_id, station_info in station_dict.items()
-                    },
-                )
-                for network_name, station_dict in raw_data.items()
-                if network_name not in ["name", "info"]
-                and isinstance(station_dict, dict)
-            },
-        )
 
     @classmethod
     def load_metadata(cls, data_path: Path, name=None, info=None) -> "MetaDataCatalog":
@@ -162,9 +82,7 @@ class MetaDataCatalog(BaseModel):
             network_data[network.stem] = NetworkData(
                 name=network.stem, stations=stations
             )
-        return cls(
-            type=CatalogType.MetaData, name=name, info=info, networks=network_data
-        )
+        return cls(name=name, info=info, networks=network_data)
 
     def show(self):
         """
@@ -172,11 +90,8 @@ class MetaDataCatalog(BaseModel):
 
         This is displayed in JSON format.
 
-        The method organizes the data into a nested dictionary structure. The
-        output format depends on the catalog type:
-        - For "Meta-Data", it includes networks, stations, campaigns, and
-          surveys.
-        - For "Data", it includes networks, stations, and their shotdata.
+        The method organizes the data into a nested dictionary of networks,
+        stations, campaigns, and surveys.
 
         The resulting dictionary is serialized into a JSON string and printed
         with indentation for readability.
@@ -214,46 +129,29 @@ class MetaDataCatalog(BaseModel):
         Outputs the JSON representation of the catalog data to the console.
         """
         to_show = {}
-        if self.type == CatalogType.MetaData:
-            for network_name, network in self.networks.items():
-                if not hasattr(to_show, network_name):
-                    to_show[network_name] = {}
-                for station_name, station in network.stations.items():
-                    if isinstance(station, Site):
-                        if not hasattr(to_show[network_name], station_name):
-                            to_show[network_name][station_name] = {}
-                        for campaign in station.campaigns:
-                            campaign_info = {
-                                "name": campaign.name,
-                                "start": campaign.start.isoformat(),
-                                "end": campaign.end.isoformat(),
-                            }
-                        surveys_info = []
-                        for survey in campaign.surveys:
-                            surveys_info.append(
-                                {
-                                    "survey_id": survey.id,
-                                    "start": survey.start.isoformat(),
-                                    "end": survey.end.isoformat(),
-                                }
-                            )
-                        campaign_info["surveys"] = surveys_info
-                        to_show[network_name][station_name] = campaign_info
-
-        elif self.type == CatalogType.Data:
-            for network_name, network in self.networks.items():
-                if not hasattr(to_show, network_name):
-                    to_show[network_name] = {}
-
-                for station_name, station in network.stations.items():
-                    if isinstance(station, StationData):
-                        to_show[network_name][station_name] = {
-                            "shotdata": station.shotdata
+        for network_name, network in self.networks.items():
+            if not hasattr(to_show, network_name):
+                to_show[network_name] = {}
+            for station_name, station in network.stations.items():
+                if isinstance(station, Site):
+                    if not hasattr(to_show[network_name], station_name):
+                        to_show[network_name][station_name] = {}
+                    for campaign in station.campaigns:
+                        campaign_info = {
+                            "name": campaign.name,
+                            "start": campaign.start.isoformat(),
+                            "end": campaign.end.isoformat(),
                         }
+                    surveys_info = []
+                    for survey in campaign.surveys:
+                        surveys_info.append(
+                            {
+                                "survey_id": survey.id,
+                                "start": survey.start.isoformat(),
+                                "end": survey.end.isoformat(),
+                            }
+                        )
+                    campaign_info["surveys"] = surveys_info
+                    to_show[network_name][station_name] = campaign_info
 
         print(json.dumps(to_show, indent=2))
-
-    @field_serializer("type")
-    def serialize_type(self, value: CatalogType) -> str:
-        """Serialize the ``CatalogType`` enum as its string value."""
-        return value.value

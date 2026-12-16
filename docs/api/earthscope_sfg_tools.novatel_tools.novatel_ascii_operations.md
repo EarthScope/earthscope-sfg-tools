@@ -4,7 +4,7 @@
 
 QCPIN RANGEA logs as a NovAtel ASCII file.
 
-Write daily RINEX from a QCPIN file with ``Sfg.rinex_export(..., file_type="QCPIN")``:
+Write daily RINEX from a QCPIN file with ``Sfg.export_rinex(out_dir, paths=..., settings=...)``:
 ``sfg rinex`` reads QCPIN directly.
 
 ## `qcpin_to_novatelpin(source: str | pathlib.Path, writedir: str | pathlib.Path) -> pathlib.Path`

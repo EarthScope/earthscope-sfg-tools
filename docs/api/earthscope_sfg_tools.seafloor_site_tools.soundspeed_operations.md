@@ -4,39 +4,6 @@
 
 Functions for processing sound velocity profile (SVP) data.
 
-## `CTD_to_svp_v1(source: 'str | Path') -> 'DataFrame[SoundVelocityDataFrame]'`
-
-Load a comma-separated CTD SVP file and extend it via interpolation.
-
-Negates depth values to convert from negative-down to positive-down
-convention, then calls :func:`interpolate_svp` to append 200 m of
-extrapolated speeds beyond the maximum measured depth.
-
-Args:
-    source: Path to the comma-separated file with ``depth`` and
-        ``speed`` columns (no header).
-
-Returns:
-    Validated ``SoundVelocityDataFrame`` with ``depth`` (m) and
-    ``speed`` (m/s) columns.
-
-## `CTD_to_svp_v2(source: 'str | Path') -> 'DataFrame[SoundVelocityDataFrame]'`
-
-Load a whitespace-separated CTD SVP file and extend it via interpolation.
-
-Negates depth values to convert from negative-down to positive-down
-convention. Adds a sub-micrometre random jitter to speed values to
-prevent exact duplicates, then calls :func:`interpolate_svp` to
-append 200 m of extrapolated speeds beyond the maximum measured depth.
-
-Args:
-    source: Path to the whitespace-delimited file with ``depth``
-        and ``speed`` columns (no header).
-
-Returns:
-    Validated ``SoundVelocityDataFrame`` with ``depth`` (m) and
-    ``speed`` (m/s) columns.
-
 ## `ctd_to_svp_v1(source: 'str | Path') -> 'DataFrame[SoundVelocityDataFrame]'`
 
 Load a comma-separated CTD SVP file and extend it via interpolation.

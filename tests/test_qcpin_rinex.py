@@ -38,6 +38,6 @@ def test_qcpin_to_rinex(qcpin, tmp_path):
         pytest.skip("sfg binary not available")
     outdir = tmp_path / "out"
     outdir.mkdir()
-    res = sfg.rinex_export(outdir, paths=qcpin, settings={"marker_name": "GCC1"})
+    res = sfg.export_rinex(outdir, paths=qcpin, settings={"marker_name": "GCC1"})
     assert [p.suffix for p in res.paths] == [".rnx"]
     assert res.paths[0].stat().st_size > 0

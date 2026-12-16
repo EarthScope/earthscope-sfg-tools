@@ -34,7 +34,6 @@
             - title: Parsing
               children:
                 - file: docs/api/earthscope_sfg_tools.datamodels.observationdata.parsing.log_models.md
-                - file: docs/api/earthscope_sfg_tools.datamodels.observationdata.parsing.ppp.md
                 - file: docs/api/earthscope_sfg_tools.datamodels.observationdata.parsing.sv3_models.md
         - title: NovAtel Tools
           children:
@@ -42,12 +41,6 @@
               children:
                 - file: docs/api/earthscope_sfg_tools.novatel_tools.novatel_ascii_operations.md
                 - file: docs/api/earthscope_sfg_tools.novatel_tools.rangea_parser.md
-                - file: docs/api/earthscope_sfg_tools.novatel_tools.utils.md
-        - title: RINEX Tools
-          children:
-            - title: General
-              children:
-                - file: docs/api/earthscope_sfg_tools.rinex_tools.metadata.md
         - title: Seafloor Site Tools
           children:
             - title: General

@@ -1,127 +1,183 @@
-"""``Sfg``: the Python client of the ``sfg`` binary.
+"""``Sfg``: the task-oriented Python client of the ``sfg`` binary.
 
-Each method is one ``sfg`` run. The command line is logged at INFO on the
+Each method does one task, and is one ``sfg`` run unless noted:
+
+=====================================  ==========================================
+Task                                   Methods (``sfg`` command)
+=====================================  ==========================================
+Parse raw files                        :meth:`~Sfg.parse_table`,
+                                       :meth:`~Sfg.parse_tables`,
+                                       :meth:`~Sfg.parse_files` (``sfg parse``)
+Read a catalog                         :meth:`~Sfg.read_table`,
+                                       :meth:`~Sfg.read_tables` (pyiceberg, or
+                                       ``sfg export``),
+                                       :meth:`~Sfg.export_files` (``sfg export``)
+Write a catalog                        :meth:`~Sfg.ingest`,
+                                       :meth:`~Sfg.write_table` (``sfg ingest``),
+                                       :meth:`~Sfg.build_catalog`
+                                       (``sfg iceberg build``)
+RINEX                                  :meth:`~Sfg.export_rinex`
+                                       (``sfg rinex export``),
+                                       :meth:`~Sfg.check_rinex` (``sfg rinex qc``),
+                                       :meth:`~Sfg.rinex_qc_rows` (``sfg parse``),
+                                       :meth:`~Sfg.convert_rinex` (``sfg convert``)
+Jobs                                   :meth:`~Sfg.run` (``sfg run``),
+                                       :meth:`~Sfg.schema` (``sfg schema``)
+=====================================  ==========================================
+
+Every ``sfg`` command line is logged at INFO on the
 ``earthscope_sfg_tools.sfg`` logger before it runs, so it can be read and
 re-run in a shell, and ``sfg``'s standard error is forwarded to the same
 logger at each line's level while it runs.
 
-Each method is the command of the same name:
+**Tables.** ``*_table`` methods return one :class:`pyarrow.Table`, with the
+table's full schema even when it has no rows. ``*_tables`` methods return a
+dict by table name from a single run, which leaves out tables with no rows.
+A read that returns tables raises :class:`SfgPartialError` if any input
+failed: it never returns part of a table.
 
-========================================  ====================
-Method                                    Command
-========================================  ====================
-``ingest``, ``write``                     ``sfg ingest``
-``parse``, ``parse_files``,
-``rinex_qc_rows``                         ``sfg parse``
-``export``, ``export_files``              ``sfg export``
-``rinex_export``                          ``sfg rinex export``
-``rinex_qc``                              ``sfg rinex qc``
-``convert``                               ``sfg convert``
-``run``                                   ``sfg run -f -``
-========================================  ====================
-
-Every run is one Job, the document ``sfg plan`` prints and ``sfg run`` takes;
-``Result.job`` holds the Job of the run, and :meth:`Sfg.run` runs one.
+**Files and catalog writes** return the run's :class:`Result`. If some inputs
+failed, the Result's ``status`` is ``partial`` and ``Result.failed`` lists
+them; ``raise_on_partial=True`` raises :class:`SfgPartialError` instead.
+(This is not ``sfg --strict``, which refuses values ``sfg`` would infer.)
 
 A log source is ``FILE_TYPE.NAME`` everywhere, e.g. ``NOV770.RANGECMP5B_1``.
 Table files are written directly in the directory given, one per table, named
 ``[<file_prefix>_]<NET>.<STA>.<CAMP>.<table>.<first>-<last>.<format>``.
 
-Methods that return tables (``parse``, ``export``, ``rinex_qc_rows``) read one
-table as an Arrow stream on ``sfg``'s standard output (``--stdout``), and
-several from Arrow files in a temporary directory.
-They raise :class:`SfgPartialError` if any input failed. Methods that write files return the :class:`Result`;
-``strict=True`` makes a partial run raise too.
+Every run is one Job, the document ``sfg plan`` prints and ``sfg run`` takes;
+``Result.job`` holds the Job of a run, and :meth:`Sfg.run` runs one.
 """
 
 from __future__ import annotations
 
 import json
+import logging
+import os
 import shutil
 import tempfile
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import pyarrow as pa
 import pyarrow.ipc as ipc
 
-from . import _process
+from . import _native, _process
 from ._binary import find_binary
 from .errors import SfgError
 from .models import Catalog, Output, QcOptions, Result, RinexMetadata, Scope
 
-PathLike = str | Path
+PathLike = str | os.PathLike[str]
+#: One path, or several. A path may be a file, a glob or a directory.
 Paths = PathLike | Sequence[PathLike]
+#: A time: a datetime (naive is UTC), a date (its midnight, UTC), or RFC 3339 text.
 TimeLike = datetime | date | str
+TableFormat = Literal["parquet", "csv", "arrow"]
+#: How :meth:`Sfg.read_table` reads: ``auto`` (pyiceberg where it is
+#: supported, else ``sfg export``), ``native`` (pyiceberg, or raise) or
+#: ``go`` (``sfg export``).
+Reader = Literal["auto", "native", "go"]
+
+logger = logging.getLogger("earthscope_sfg_tools.sfg")
 
 
 class Sfg:
     """A client of the ``sfg`` binary.
 
     Args:
-        catalog: the Iceberg catalog that ``ingest``, ``write``, ``export``
-            and ``rinex_export`` from the catalog use.
+        catalog: the Iceberg catalog that the catalog methods read and write.
         binary: the ``sfg`` binary; default :func:`find_binary`.
 
     Raises:
         BinaryNotFoundError: if no binary is given or found.
+
+    Example::
+
+        client = Sfg(catalog=Catalog.local("./warehouse"))
+        observations = client.parse_table(
+            "data/", scope="NET/STA/CAMP", table="gnss_observations"
+        )
+        result = client.ingest("data/", scope="NET/STA/CAMP")
+        inspva = client.read_table("NET/STA/CAMP", "inspva")
     """
 
     def __init__(
         self, catalog: Catalog | None = None, *, binary: PathLike | None = None
-    ):
+    ) -> None:
         self.catalog = catalog
         self.binary = Path(binary) if binary is not None else find_binary()
 
     # ------------------------------------------------------------------
-    # Raw files
+    # Parse raw files
     # ------------------------------------------------------------------
 
-    def parse(
+    def parse_table(
         self,
         paths: Paths,
         scope: Scope | str,
+        table: str,
         *,
         file_types: Sequence[str] | None = None,
-        table: str | None = None,
-        tables: Sequence[str] | None = None,
         log_source: str | None = None,
         workers: int | None = None,
-    ) -> pa.Table | dict[str, pa.Table]:
-        """Parse raw files into tables, stamped with the full ``scope``.
+    ) -> pa.Table:
+        """Parse raw files into one table, stamped with the full ``scope``.
 
-        Each file's type is told by its name; ``file_types`` limits the types
-        read, and exactly one reads every file as that type, whatever its
-        name. ``table`` returns that one table, streamed from ``sfg`` as
-        Arrow, with its full schema even without rows. Otherwise a dict by
-        table name of ``tables`` (default every table the types feed), read
-        from files; a table with no rows is left out of it.
+        Args:
+            paths: raw files, globs or directories. Each file's type is told
+                by its name.
+            scope: ``NET/STA/CAMP``.
+            table: the table to return, e.g. ``gnss_observations``.
+            file_types: the file types read (default: all); exactly one reads
+                every file as that type, whatever its name.
+            log_source: only this stream, ``FILE_TYPE.NAME``.
+            workers: files parsed at once (default: ``sfg``'s).
 
-        ``log_source`` is ``FILE_TYPE.NAME``, e.g. ``NOV770.RANGECMP5B_1``.
+        Returns:
+            The table, with its full schema even without rows.
+
+        Raises:
+            SfgUsageError: an argument ``sfg`` refuses.
+            SfgPartialError: some input failed.
+            SfgError: ``sfg`` failed, or its Arrow stream was incomplete.
         """
-        names = _one_or_many(table, tables)
-        if table is not None:
-            scope = _scope(scope, full=True)
-            args = ["parse", "--scope", str(scope), "--table", table, "--stdout"]
-            args += _list("--file-type", file_types)
-            args += _opt("--log-source", log_source) + _opt("--workers", workers)
-            args += [str(p) for p in _paths(paths)]
-            return self._stream(args)
+        args = self._parse_args(scope, file_types, log_source, workers)
+        args += ["--table", table, "--stdout", *_paths(paths)]
+        return self._stream(args)
+
+    def parse_tables(
+        self,
+        paths: Paths,
+        scope: Scope | str,
+        tables: Sequence[str] | None = None,
+        *,
+        file_types: Sequence[str] | None = None,
+        log_source: str | None = None,
+        workers: int | None = None,
+    ) -> dict[str, pa.Table]:
+        """Parse raw files into several tables in one run.
+
+        As :meth:`parse_table`; ``tables`` defaults to every table the file
+        types feed.
+
+        Returns:
+            The tables with rows, by name; a table with none is left out.
+        """
         with tempfile.TemporaryDirectory(prefix="sfg-parse-") as out:
             res = self.parse_files(
                 paths,
                 scope,
                 out,
+                tables=tables,
                 file_types=file_types,
-                tables=names,
                 format="arrow",
                 log_source=log_source,
                 workers=workers,
-                strict=True,
+                raise_on_partial=True,
             )
-            return _read_tables(res.outputs)
+            return _read_arrow_files(res.outputs)
 
     def parse_files(
         self,
@@ -129,40 +185,200 @@ class Sfg:
         scope: Scope | str,
         out_dir: PathLike,
         *,
-        file_types: Sequence[str] | None = None,
         tables: Sequence[str] | None = None,
-        format: Literal["parquet", "csv", "arrow"] = "parquet",
+        file_types: Sequence[str] | None = None,
+        format: TableFormat = "parquet",
         file_prefix: str | None = None,
         log_source: str | None = None,
         workers: int | None = None,
-        strict: bool = False,
+        raise_on_partial: bool = False,
     ) -> Result:
-        """Parse raw files into one file per table in ``out_dir``. A table
-        with no rows writes no file and is listed with ``rows`` 0 and no path."""
-        scope = _scope(scope, full=True)
-        args = [
-            "parse",
-            "--scope",
-            str(scope),
-            "--out-dir",
-            str(out_dir),
-            "--format",
-            format,
-        ]
-        args += _list("--file-type", file_types) + _list("--table", tables)
-        args += _opt("--file-prefix", file_prefix)
-        args += _opt("--log-source", log_source) + _opt("--workers", workers)
-        args += [str(p) for p in _paths(paths)]
-        return self._run(args, strict=strict)
+        """Parse raw files into one file per table in ``out_dir``.
 
-    def rinex_qc_rows(self, paths: Paths, scope: Scope | str) -> pa.Table:
-        """Quality-check RINEX 3 observation files into ``rinex_qc`` rows, as
-        ``ingest(paths, scope, database="gnssa_l1", table="rinex_qc")`` writes
-        them to the catalog."""
-        return self.parse(paths, scope, file_types=["RINEXQC"], table="rinex_qc")
+        As :meth:`parse_tables`. A table with no rows writes no file and is
+        listed in ``Result.outputs`` with ``rows`` 0 and no path.
+        """
+        args = self._parse_args(scope, file_types, log_source, workers)
+        args += _list("--table", tables)
+        args += ["--out-dir", str(out_dir), "--format", format]
+        args += _opt("--file-prefix", file_prefix) + _paths(paths)
+        return self._run(args, raise_on_partial=raise_on_partial)
+
+    def _parse_args(
+        self,
+        scope: Scope | str,
+        file_types: Sequence[str] | None,
+        log_source: str | None,
+        workers: int | None,
+    ) -> list[str]:
+        args = ["parse", "--scope", str(_scope(scope, full=True))]
+        args += _list("--file-type", file_types) + _opt("--log-source", log_source)
+        return args + _opt("--workers", workers)
 
     # ------------------------------------------------------------------
-    # Iceberg
+    # Read a catalog
+    # ------------------------------------------------------------------
+
+    def read_table(
+        self,
+        scope: Scope | str,
+        table: str,
+        *,
+        database: str = "gnssa_l0",
+        log_source: str | None = None,
+        start: TimeLike | None = None,
+        end: TimeLike | None = None,
+        columns: Sequence[str] | None = None,
+        reader: Reader = "auto",
+    ) -> pa.Table:
+        """Read rows of one table of the catalog's ``database``.
+
+        Args:
+            scope: ``NET``, ``NET/STA`` or ``NET/STA/CAMP``.
+            table: the table, e.g. ``inspva``.
+            database: a database of the catalog, by the name it has there
+                (``gnssa_l0``, or e.g. ``dev_gnssa_l0``).
+            log_source: one stream, ``FILE_TYPE.NAME``, or every stream of a
+                file type or product, the ``FILE_TYPE`` alone. Needs the full
+                scope.
+            start, end: the window ``[start, end)`` of the table's time
+                column (``time_gpst``, GPS time, in ``gnss_observations``).
+            columns: the columns, in this order (default: all, in table order).
+            reader: ``auto`` reads with pyiceberg when the ``iceberg`` extra is
+                installed and the read is one it serves (a local catalog, no
+                time window), and with ``sfg export`` otherwise; ``native``
+                raises :class:`ValueError` instead of using ``sfg export``;
+                ``go`` always uses ``sfg export``. Both give the same rows
+                and schema; row order is not defined.
+
+        Returns:
+            The table, with its schema even without rows.
+
+        Raises:
+            SfgUsageError: an argument ``sfg`` refuses (checked by ``sfg``
+                for both readers).
+            SfgError: the table is not in the catalog, or the read failed.
+        """
+        args = self._export_args(scope, [table], database, log_source, start, end)
+        args += _columns(columns) + ["--stdout"]
+        job = self._native_job(args, reader, windowed=start or end)
+        if job is not None:
+            return _native.read(job)[table]
+        return self._stream(args)
+
+    def read_tables(
+        self,
+        scope: Scope | str,
+        tables: Sequence[str],
+        *,
+        database: str = "gnssa_l0",
+        log_source: str | None = None,
+        start: TimeLike | None = None,
+        end: TimeLike | None = None,
+        columns: Sequence[str] | None = None,
+        reader: Reader = "auto",
+    ) -> dict[str, pa.Table]:
+        """Read several tables of the catalog's ``database`` in one run.
+
+        As :meth:`read_table`.
+
+        Returns:
+            The tables with rows, by name; a table with none is left out, so
+            a read that matches no rows is ``{}``.
+        """
+        if not tables:
+            raise ValueError("read_tables needs at least one table")
+        with tempfile.TemporaryDirectory(prefix="sfg-export-") as out:
+            args = self._export_args(scope, tables, database, log_source, start, end)
+            args += _columns(columns)
+            args += ["--out-dir", out, "--format", "arrow"]
+            job = self._native_job(args, reader, windowed=start or end)
+            if job is not None:
+                return {k: v for k, v in _native.read(job).items() if v.num_rows > 0}
+            try:
+                res = self._run(args, raise_on_partial=True)
+            except SfgError as e:
+                if _matched_no_rows(e.result):
+                    return {}
+                raise
+            return _read_arrow_files(res.outputs)
+
+    def export_files(
+        self,
+        scope: Scope | str,
+        out_dir: PathLike,
+        tables: Sequence[str],
+        *,
+        database: str = "gnssa_l0",
+        format: TableFormat = "parquet",
+        file_prefix: str | None = None,
+        log_source: str | None = None,
+        start: TimeLike | None = None,
+        end: TimeLike | None = None,
+        columns: Sequence[str] | None = None,
+        raise_on_partial: bool = False,
+    ) -> Result:
+        """Export tables of the catalog's ``database`` to one file per table
+        in ``out_dir``, with ``sfg export``.
+
+        As :meth:`read_table`. A table with no rows writes no file.
+        """
+        args = self._export_args(scope, tables, database, log_source, start, end)
+        args += _columns(columns)
+        args += ["--out-dir", str(out_dir), "--format", format]
+        args += _opt("--file-prefix", file_prefix)
+        return self._run(args, raise_on_partial=raise_on_partial)
+
+    def _export_args(
+        self,
+        scope: Scope | str,
+        tables: Sequence[str],
+        database: str,
+        log_source: str | None,
+        start: TimeLike | None,
+        end: TimeLike | None,
+    ) -> list[str]:
+        args = ["export", *self._catalog("reading a catalog")]
+        args += ["--database", database, "--scope", str(_scope(scope))]
+        args += ["--table", ",".join(tables)] + _opt("--log-source", log_source)
+        return args + _opt("--start", _time(start)) + _opt("--end", _time(end))
+
+    def _native_job(
+        self, args: list[str], reader: Reader, *, windowed: Any
+    ) -> dict[str, Any] | None:
+        """The planned Job of the ``sfg export`` args if pyiceberg is to read
+        it, else ``None`` for ``sfg export``.
+
+        The choice is made before any table is opened: once a native read
+        starts, its errors are raised, never retried through ``sfg``.
+        """
+        if reader not in ("auto", "native", "go"):
+            raise ValueError(f"reader={reader!r}: want 'auto', 'native' or 'go'")
+        if reader == "go":
+            return None
+        if not _native.available():
+            if reader == "native":
+                raise ValueError(
+                    "reader='native' needs pyiceberg and PyYAML: "
+                    "install earthscope-sfg-tools[iceberg]"
+                )
+            return None
+        if windowed and reader == "auto":
+            return None  # sfg applies windows; no need to plan
+        # sfg checks the arguments and resolves the catalog: a refused read
+        # raises SfgUsageError here, as sfg export would.
+        job = _native.load_job(
+            _process.call(self.binary, ["plan", *args], log_level=logging.DEBUG)
+        )
+        if reason := _native.unsupported(job):
+            if reader == "native":
+                raise ValueError(f"reader='native' cannot serve this read: {reason}")
+            logger.debug("reading with sfg export: %s", reason)
+            return None
+        return job
+
+    # ------------------------------------------------------------------
+    # Write a catalog
     # ------------------------------------------------------------------
 
     def ingest(
@@ -175,177 +391,105 @@ class Sfg:
         file_types: Sequence[str] | None = None,
         log_source: str | None = None,
         workers: int | None = None,
-        strict: bool = False,
+        raise_on_partial: bool = False,
     ) -> Result:
-        """Write files into the catalog, replacing each file's streams over its span.
+        """Write files into the catalog, replacing each file's streams over
+        its span, so ingesting again replaces.
 
-        ``database`` is a database of the catalog, by the name it has there.
-        Level 0 (the default): raw files, typed by their names; ``file_types``
-        and ``log_source`` limit what is read. Above it (``gnssa_l1`` or
-        ``gnssa_l2``), give one ``table``: PRIDE kin files, RINEX files
-        (``rinex_qc``), or Parquet/CSV files of the table's rows;
-        ``log_source`` then records the Level 0 stream the product came from.
+        Args:
+            paths: files, globs or directories.
+            scope: ``NET/STA/CAMP``.
+            database: a database of the catalog, by the name it has there.
+                Level 0 (the default) takes raw files, typed by their names.
+                Above it (``gnssa_l1``, ``gnssa_l2``), give one ``table``:
+                PRIDE kin files, RINEX files (``rinex_qc``), or Parquet/CSV
+                files of the table's rows.
+            table: the one table of a Level 1 or 2 ingest.
+            file_types: the raw file types read (default: all).
+            log_source: at Level 0, only this stream; above it, the Level 0
+                stream the product came from, which is recorded.
+            workers: files parsed at once (default: ``sfg``'s).
+            raise_on_partial: raise :class:`SfgPartialError` if some input
+                failed, instead of returning a partial Result.
         """
-        scope = _scope(scope, full=True)
-        args = [
-            "ingest",
-            *self._catalog("ingest"),
-            "--database",
-            database,
-            "--scope",
-            str(scope),
-        ]
+        args = ["ingest", *self._catalog("ingest"), "--database", database]
+        args += ["--scope", str(_scope(scope, full=True))]
         args += _opt("--table", table) + _list("--file-type", file_types)
-        args += _opt("--log-source", log_source)
-        args += _opt("--workers", workers)
-        args += [str(p) for p in _paths(paths)]
-        return self._run(args, strict=strict)
+        args += _opt("--log-source", log_source) + _opt("--workers", workers)
+        return self._run(args + _paths(paths), raise_on_partial=raise_on_partial)
 
-    def write(
+    def write_table(
         self,
         data: pa.Table,
-        table: str,
         scope: Scope | str,
+        table: str,
         *,
         database: str = "gnssa_l2",
         log_source: str | None = None,
-        strict: bool = False,
+        raise_on_partial: bool = False,
     ) -> Result:
-        """Write rows computed in Python into a Level 1 or 2 table.
+        """Write rows computed in Python into a table of the catalog.
 
         ``data`` has exactly the table's columns, each of its type, in any
         order (anything else is an :class:`SfgUsageError`, and nothing is
-        written), and every ``stream_edid`` is of ``scope``. It goes to
-        ``sfg`` as an Arrow stream (``ingest --stdin``), which
-        replaces the rows over the data's span, so writing again replaces.
-        No parser runs, so this also writes tables that files feed, such as
-        ``rinex_qc`` in ``gnssa_l1``. ``log_source`` records the Level 0
-        stream the rows came from.
+        written), and every ``stream_edid`` is of ``scope``. ``sfg``
+        replaces the table's rows over the data's span, so writing again
+        replaces. No parser runs, so this also writes tables that files feed,
+        such as ``rinex_qc`` in ``gnssa_l1``.
+
+        Args:
+            data: the rows.
+            scope: ``NET/STA/CAMP``.
+            table: the table written.
+            database: a database of the catalog, by the name it has there.
+            log_source: the Level 0 stream the rows came from, which is
+                recorded.
+            raise_on_partial: as :meth:`ingest`.
         """
-        scope = _scope(scope, full=True)
-        args = [
-            "ingest",
-            *self._catalog("write"),
-            "--database",
-            database,
-            "--scope",
-            str(scope),
-            "--table",
-            table,
-            "--stdin",
-        ]
-        args += _opt("--log-source", log_source)
+        args = ["ingest", *self._catalog("write_table"), "--database", database]
+        args += ["--scope", str(_scope(scope, full=True)), "--table", table]
+        args += ["--stdin", *_opt("--log-source", log_source)]
         sink = pa.BufferOutputStream()
         with ipc.new_stream(sink, data.schema) as w:
             w.write_table(data)
         res, _ = _process.run(
-            self.binary, args, strict=strict, stdin=sink.getvalue().to_pybytes()
+            self.binary,
+            args,
+            raise_on_partial=raise_on_partial,
+            stdin=sink.getvalue().to_pybytes(),
         )
         return res
 
-    def export(
-        self,
-        scope: Scope | str,
-        *,
-        table: str | None = None,
-        tables: Sequence[str] | None = None,
-        database: str = "gnssa_l0",
-        log_source: str | None = None,
-        start: TimeLike | None = None,
-        end: TimeLike | None = None,
-        columns: Sequence[str] | None = None,
-    ) -> pa.Table | dict[str, pa.Table]:
-        """Read tables of the catalog's ``database``: rows of ``scope``
-        (``NET[/STA[/CAMP]]``), optionally one stream (``log_source``
-        ``FILE_TYPE.NAME``) or every stream of a file type or product (the
-        ``FILE_TYPE`` alone), and the window ``[start, end)``.
+    def build_catalog(self, databases: Sequence[str] | None = None) -> None:
+        """Create the SFG databases and tables in the catalog.
 
-        As :meth:`parse`, ``table`` returns one table (streamed, with its
-        schema even without rows) and ``tables`` a dict that leaves out tables
-        with no rows.
+        Missing databases and tables are created, and existing tables gain
+        the columns their definitions added; nothing is dropped, so building
+        again changes nothing. ``sfg`` then records what the catalog holds
+        in its configuration file. (:meth:`ingest` and :meth:`write_table`
+        also create the tables they write.)
+
+        Args:
+            databases: SFG schemas (``gnssa_l0``) or configured database names
+                to build (default: every database the catalog configures, or
+                all of them).
+
+        Raises:
+            SfgUsageError: an unknown database or catalog.
+            SfgError: the catalog could not be built.
         """
-        names = _one_or_many(table, tables)
-        if not names:
-            raise ValueError("export needs table or tables")
-        if table is not None:
-            args = [
-                "export",
-                *self._catalog("export"),
-                "--database",
-                database,
-                "--scope",
-                str(_scope(scope)),
-                "--table",
-                table,
-                "--stdout",
-            ]
-            args += _opt("--log-source", log_source)
-            args += _opt("--start", _time(start)) + _opt("--end", _time(end))
-            if columns:
-                args += ["--columns", ",".join(columns)]
-            return self._stream(args)
-        with tempfile.TemporaryDirectory(prefix="sfg-export-") as out:
-            res = self.export_files(
-                scope,
-                out,
-                tables=names,
-                database=database,
-                format="arrow",
-                log_source=log_source,
-                start=start,
-                end=end,
-                columns=columns,
-                strict=True,
-            )
-            return _read_tables(res.outputs)
-
-    def export_files(
-        self,
-        scope: Scope | str,
-        out_dir: PathLike,
-        *,
-        tables: Sequence[str],
-        database: str = "gnssa_l0",
-        format: Literal["parquet", "csv", "arrow"] = "parquet",
-        file_prefix: str | None = None,
-        log_source: str | None = None,
-        start: TimeLike | None = None,
-        end: TimeLike | None = None,
-        columns: Sequence[str] | None = None,
-        strict: bool = False,
-    ) -> Result:
-        """Export tables of the catalog's ``database`` to one file per table
-        in ``out_dir``. A table with no rows writes no file."""
-        scope = _scope(scope)
-        args = [
-            "export",
-            *self._catalog("export"),
-            "--database",
-            database,
-            "--scope",
-            str(scope),
-            "--table",
-            ",".join(tables),
-            "--out-dir",
-            str(out_dir),
-            "--format",
-            format,
-        ]
-        args += _opt("--file-prefix", file_prefix) + _opt("--log-source", log_source)
-        args += _opt("--start", _time(start)) + _opt("--end", _time(end))
-        if columns:
-            args += ["--columns", ",".join(columns)]
-        return self._run(args, strict=strict)
+        args = ["iceberg", "build", *self._catalog("build_catalog")]
+        _process.call(self.binary, args + _list("--database", databases))
 
     # ------------------------------------------------------------------
     # RINEX
     # ------------------------------------------------------------------
 
-    def rinex_export(
+    def export_rinex(
         self,
         out_dir: PathLike,
         *,
-        settings: RinexMetadata | dict | PathLike | None = None,
+        settings: RinexMetadata | Mapping[str, Any] | PathLike | None = None,
         paths: Paths | None = None,
         scope: Scope | str | None = None,
         database: str = "gnssa_l0",
@@ -364,67 +508,74 @@ class Sfg:
         From raw files when ``paths`` is given (``settings`` required; all of
         one file type, NOV000, NOV770 or QCPIN, told by their names or by
         ``log_source``), otherwise from the ``gnss_observations`` of the
-        catalog's ``database`` for the full ``scope`` (``day``, or ``start``
-        and ``end``, limit it, in GPS time; ``settings`` defaults the marker
-        to the station).
-        Files or a scope holding more than one stream (NOV770 has two
-        antennas) need ``log_source``, ``FILE_TYPE.NAME`` (e.g.
-        ``NOV770.RANGECMP5B_1``), or the call raises :class:`SfgUsageError`
-        naming the streams.
+        catalog's ``database`` for the full ``scope``.
 
-        ``compression`` Hatanaka-compresses the files (``crx``), gzips them
-        (``gz``) or both (``crx.gz``). ``qc`` quality-checks each file
-        written, before it is compressed, and writes its reports and table
-        file in ``out_dir`` too; ``Result.qc`` holds the full reports. Its
-        ``table`` and ``catalog`` outputs need ``scope``.
+        Args:
+            out_dir: an existing directory. Files land in it only once
+                ``sfg`` has written all of them.
+            settings: the RINEX header: a :class:`RinexMetadata`, a mapping of
+                its fields, or a JSON file of them. From the catalog it
+                defaults the marker to the station.
+            paths: raw files to read instead of the catalog.
+            scope: ``NET/STA/CAMP``; needed from the catalog, and for QC
+                ``table`` and ``catalog`` outputs.
+            database: the catalog database read.
+            log_source: the stream, ``FILE_TYPE.NAME`` (e.g.
+                ``NOV770.RANGECMP5B_1``). Needed when the files or scope hold
+                more than one stream (NOV770 has two antennas); without it,
+                :class:`SfgUsageError` names the streams.
+            day, start, end: from the catalog, limit the epochs (GPS time) to
+                one day, or to ``[start, end)``.
+            modulo_ms: keep only epochs on this interval, e.g. 1000 for 1 Hz
+                or 15000 for 15 s (0 keeps all). Loss-of-lock flags on dropped
+                epochs carry to the next kept one.
+            compression: Hatanaka-compress (``crx``), gzip (``gz``) or both
+                (``crx.gz``).
+            qc: quality-check each file written, before it is compressed;
+                reports and the table file go in ``out_dir`` too, and
+                ``Result.qc`` holds the full reports.
+            file_prefix: prefixed to every file name.
 
-        Files land in ``out_dir`` only once ``sfg`` has written all of them;
-        ``Result.outputs`` lists them.
+        Returns:
+            The Result; ``Result.paths`` lists the files in ``out_dir``.
         """
         out_dir = Path(out_dir)
         if not out_dir.is_dir():
             raise FileNotFoundError(f"out_dir does not exist: {out_dir}")
+        if compression not in ("none", "crx", "crx.gz", "gz"):
+            raise ValueError(
+                f"compression={compression!r}: want 'none', 'crx', 'crx.gz' or 'gz'"
+            )
+        if paths is not None and (day or start or end):
+            raise ValueError(
+                "day, start and end apply to the catalog source, not paths"
+            )
+        if paths is None and scope is None:
+            raise ValueError("export_rinex from the catalog needs scope")
         with tempfile.TemporaryDirectory(prefix="sfg-rinex-") as tmp:
-            tmp = Path(tmp)
-            work = tmp / "out"
+            work = Path(tmp) / "out"
             work.mkdir()
-            args = [
-                "rinex",
-                "export",
-                "--out-dir",
-                str(work),
-                *_opt("--file-prefix", file_prefix),
-            ]
+            args = ["rinex", "export", "--out-dir", str(work)]
+            args += _opt("--file-prefix", file_prefix)
             if settings is not None:
+                if isinstance(settings, Mapping):
+                    settings = dict(settings)
+                elif isinstance(settings, os.PathLike):
+                    settings = Path(settings)
                 meta = RinexMetadata.load(settings)
-                args += ["--settings", str(meta.write(tmp / "settings.json"))]
+                args += ["--settings", str(meta.write(Path(tmp) / "settings.json"))]
             if paths is not None:
                 if scope is not None:
                     args += ["--scope", str(_scope(scope))]
-                if day is not None or start is not None or end is not None:
-                    raise ValueError(
-                        "day, start and end apply to the catalog source, not paths"
-                    )
-            else:
-                if scope is None:
-                    raise ValueError("rinex_export from the catalog needs scope")
-                args += [
-                    *self._catalog("rinex_export"),
-                    "--database",
-                    database,
-                    "--scope",
-                    str(_scope(scope, full=True)),
-                    *_opt("--day", _time(day)),
-                    *_opt("--start", _time(start)),
-                    *_opt("--end", _time(end)),
-                ]
+            elif scope is not None:  # checked above: the catalog needs one
+                args += [*self._catalog("export_rinex from the catalog")]
+                args += ["--database", database]
+                args += ["--scope", str(_scope(scope, full=True))]
+                args += _opt("--day", _time(day))
+                args += _opt("--start", _time(start)) + _opt("--end", _time(end))
             args += _opt("--log-source", log_source)
             if modulo_ms:
                 args += ["--modulo-ms", str(modulo_ms)]
-            if compression not in ("none", "crx", "crx.gz", "gz"):
-                raise ValueError(
-                    f"compression={compression!r}: want 'none', 'crx', 'crx.gz' or 'gz'"
-                )
             if compression.startswith("crx"):
                 args.append("--hatanaka")
             if compression.endswith("gz"):
@@ -432,21 +583,22 @@ class Sfg:
             if qc is not None:
                 args += ["--qc=" + ",".join(qc.outputs), *qc.flags()]
                 if "catalog" in qc.outputs:
-                    if (
-                        paths is not None
-                    ):  # raw files: the catalog is only where the rows go
-                        cat = self._catalog("rinex_export")
-                        args += [*cat[:2], *_opt("--qc-catalog", self.catalog.name)]
+                    if paths is not None:
+                        # From raw files, the catalog is only where QC rows go.
+                        task = "export_rinex with QC to the catalog"
+                        config = self._catalog(task)[:2]  # --config FILE
+                        assert self.catalog is not None
+                        args += [*config, *_opt("--qc-catalog", self.catalog.name)]
                     args += _opt("--qc-database", qc.database)
             if paths is not None:
-                args += [str(p) for p in _paths(paths)]
+                args += _paths(paths)
             res = self._run(args)
             for o in res.outputs:
                 if o.kind == "file" and o.path:
-                    o.path = shutil.move(o.path, out_dir / Path(o.path).name)
+                    o.path = str(shutil.move(o.path, out_dir / Path(o.path).name))
         return res
 
-    def rinex_qc(
+    def check_rinex(
         self,
         paths: Paths,
         out_dir: PathLike | None = None,
@@ -463,19 +615,30 @@ class Sfg:
         ``out_dir``, and those rows into the catalog's ``qc.database``, where
         checking a file again replaces its rows. The rows need ``scope`` and
         ``log_source``, the stream the RINEX was written from
-        (``FILE_TYPE.NAME``). ``Result.qc`` holds every full report,
-        whatever is written; a file that fails makes the run partial.
+        (``FILE_TYPE.NAME``). ``Result.qc`` holds every full report, whatever
+        is written; a file that fails makes the run partial.
         """
         args = ["rinex", "qc", "--output", ",".join(qc.outputs), *qc.flags()]
         if "catalog" in qc.outputs:
-            args += [*self._catalog("rinex_qc"), *_opt("--database", qc.database)]
+            args += [*self._catalog("check_rinex to the catalog")]
+            args += _opt("--database", qc.database)
         if scope is not None:
             args += ["--scope", str(_scope(scope, full=True))]
         args += _opt("--log-source", log_source) + _opt("--out-dir", out_dir)
         args += _opt("--file-prefix", file_prefix)
-        return self._run([*args, *[str(p) for p in _paths(paths)]])
+        return self._run(args + _paths(paths))
 
-    def convert(
+    def rinex_qc_rows(self, paths: Paths, scope: Scope | str) -> pa.Table:
+        """Quality-check RINEX 3 observation files into ``rinex_qc`` rows.
+
+        The rows are stamped with a ``RINEXQC`` stream of ``scope``, as
+        ``ingest(paths, scope, database="gnssa_l1", table="rinex_qc")``
+        writes them. (:meth:`check_rinex` instead records the stream the
+        RINEX was written from.)
+        """
+        return self.parse_table(paths, scope, "rinex_qc", file_types=["RINEXQC"])
+
+    def convert_rinex(
         self,
         paths: Paths,
         *,
@@ -490,53 +653,70 @@ class Sfg:
         Each output keeps its input's name with the extension swapped
         (``.rnx`` to ``.crx`` or ``.crx.gz``, or back) and ``file_prefix`` in
         front, beside its input or in ``out_dir``; ``Result.outputs`` lists
-        them."""
+        them.
+        """
         if to not in ("crinex", "rinex"):
             raise ValueError(f"to={to!r}: want 'crinex' or 'rinex'")
         if gz and to == "rinex":
             raise ValueError("gz applies to to='crinex'")
-        args = ["convert", f"--to-{to}"]
-        if gz:
-            args.append("--gzip")
+        args = ["convert", f"--to-{to}", *(["--gzip"] if gz else [])]
         args += _opt("--out-dir", out_dir) + _opt("--file-prefix", file_prefix)
-        args += [str(p) for p in _paths(paths)]
-        return self._run(args)
+        return self._run(args + _paths(paths))
 
     # ------------------------------------------------------------------
+    # Jobs
+    # ------------------------------------------------------------------
 
-    def run(self, job: Mapping, *, strict: bool = False) -> Result:
-        """Run a Job document (``sfg run -f -``).
+    def run(
+        self,
+        job: Mapping[str, Any] | os.PathLike[str],
+        *,
+        raise_on_partial: bool = False,
+    ) -> Result:
+        """Run a Job document (``sfg run``).
 
-        ``job`` is a Job as ``Result.job`` holds it and ``sfg plan`` prints
-        it: it carries its catalogs whole, so this client's catalog is not
-        used, and it states every key (``sfg schema job``). Nothing is
-        inferred; a missing key raises :class:`SfgUsageError`. A Job that
-        writes to standard output (an ``arrow`` sink) or reads standard input
-        (an ``arrow`` source) is for the methods that return or take tables.
+        Args:
+            job: a Job, as ``Result.job`` holds it, or a JSON or YAML file of
+                one, as ``sfg plan`` prints it. A Job carries its catalogs
+                whole, so this client's catalog is not used, and states every
+                key (see :meth:`schema`): nothing is inferred, and a missing
+                key raises :class:`SfgUsageError`. A Job that reads standard
+                input (an ``arrow`` source) must be a file.
+            raise_on_partial: as :meth:`ingest`.
         """
+        if isinstance(job, Mapping):
+            args, stdin = ["run", "-f", "-"], json.dumps(dict(job)).encode()
+        else:
+            args, stdin = ["run", "-f", os.fspath(job)], None
         res, _ = _process.run(
-            self.binary,
-            ["run", "-f", "-"],
-            strict=strict,
-            stdin=json.dumps(dict(job)).encode(),
+            self.binary, args, raise_on_partial=raise_on_partial, stdin=stdin
         )
         return res
 
-    def _catalog(self, method: str) -> list[str]:
+    def schema(self, kind: Literal["job", "result"]) -> dict[str, Any]:
+        """The JSON Schema of the Job document :meth:`run` takes, or of the
+        Result every run returns."""
+        if kind not in ("job", "result"):
+            raise ValueError(f"kind={kind!r}: want 'job' or 'result'")
+        return json.loads(_process.call(self.binary, ["schema", kind]))
+
+    # ------------------------------------------------------------------
+
+    def _catalog(self, task: str) -> list[str]:
         if self.catalog is None:
-            raise ValueError(f"{method} needs a catalog: Sfg(catalog=Catalog(...))")
+            raise ValueError(f"{task} needs a catalog: Sfg(catalog=Catalog(...))")
         return self.catalog.flags()
 
     def _stream(self, args: list[str]) -> pa.Table:
         """Run a command that writes one Arrow stream to stdout; return it."""
-        res, out = _process.run(self.binary, args, strict=True)
+        res, out = _process.run(self.binary, args, raise_on_partial=True)
         try:
             return ipc.open_stream(out).read_all()
         except pa.ArrowInvalid as e:
             raise SfgError(f"{res.command}: unreadable Arrow stream: {e}", res) from e
 
-    def _run(self, args: list[str], *, strict: bool = False) -> Result:
-        res, _ = _process.run(self.binary, args, strict=strict)
+    def _run(self, args: list[str], *, raise_on_partial: bool = False) -> Result:
+        res, _ = _process.run(self.binary, args, raise_on_partial=raise_on_partial)
         return res
 
 
@@ -552,21 +732,25 @@ def _scope(scope: Scope | str, *, full: bool = False) -> Scope:
     return s
 
 
-def _paths(paths: Paths) -> list[Path]:
-    if isinstance(paths, (str, Path)):
+def _paths(paths: Paths) -> list[str]:
+    if isinstance(paths, (str, os.PathLike)):
         paths = [paths]
-    out = [Path(p) for p in paths]
+    out = [os.fspath(p) for p in paths]
     if not out:
         raise ValueError("no paths given")
     return out
 
 
-def _opt(flag: str, value) -> list[str]:
+def _opt(flag: str, value: object) -> list[str]:
     return [] if value is None else [flag, str(value)]
 
 
 def _list(flag: str, values: Sequence[str] | None) -> list[str]:
     return [flag, ",".join(values)] if values else []
+
+
+def _columns(columns: Sequence[str] | None) -> list[str]:
+    return ["--columns", ",".join(columns)] if columns else []
 
 
 def _time(t: TimeLike | None) -> str | None:
@@ -579,13 +763,22 @@ def _time(t: TimeLike | None) -> str | None:
     return t.isoformat()
 
 
-def _one_or_many(table: str | None, tables: Sequence[str] | None) -> list[str] | None:
-    if table is not None and tables is not None:
-        raise ValueError("give table or tables, not both")
-    return [table] if table is not None else (list(tables) if tables else None)
+def _matched_no_rows(res: Result | None) -> bool:
+    """Whether a file export failed only because no table had rows, which
+    ``sfg export --out-dir`` reports as a failure and :meth:`Sfg.read_tables`
+    returns as no tables."""
+    return (
+        res is not None
+        and res.status == "failed"
+        and not res.outputs
+        and [(e.stage, e.message) for e in res.errors]
+        == [("read", "selection matched no rows")]
+    )
 
 
-def _read_tables(outputs: Iterable[Output]) -> dict[str, pa.Table]:
+def _read_arrow_files(outputs: Iterable[Output]) -> dict[str, pa.Table]:
+    """The Arrow table files of a run, by table name; one with no rows has
+    no file, so is left out."""
     parts: dict[str, list[pa.Table]] = {}
     for o in outputs:
         if o.path and o.table:

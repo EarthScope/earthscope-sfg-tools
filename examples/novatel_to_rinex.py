@@ -1,6 +1,6 @@
 """Write daily RINEX from NovAtel NOV000/NOV770 files with the sfg SDK.
 
-Each ``Sfg.rinex_export`` call is one ``sfg rinex export`` run over the files of one
+Each ``Sfg.export_rinex`` call is one ``sfg rinex export`` run over the files of one
 type, and writes one stream (one antenna) as daily RINEX files. The command
 line is logged at INFO, so it can be re-run in a shell.
 """
@@ -34,7 +34,7 @@ for file_type, log_source in [
 ]:
     files = sorted(raw.glob(f"*{file_type}*"))
     if files:
-        res = sfg.rinex_export(
+        res = sfg.export_rinex(
             out, paths=files, settings=settings,
             log_source=log_source, modulo_ms=1000,
         )

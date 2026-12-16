@@ -281,10 +281,8 @@ def humanize_title(value: str) -> str:
     custom_titles = {
         "datamodels": "Data Models",
         "novatel_tools": "NovAtel Tools",
-        "rinex_tools": "RINEX Tools",
         "seafloor_site_tools": "Seafloor Site Tools",
         "sonardyne_tools": "Sonardyne Tools",
-        "tiledb_integration": "TileDB Integration",
         "utils": "Utilities",
         "observationdata": "Observation Data",
     }

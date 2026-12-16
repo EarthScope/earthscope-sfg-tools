@@ -121,7 +121,7 @@ Returns:
     position standard deviations, and ping time (GPS time).
 
 Raises:
-    ValueError: If the event has no NOV_INS block. 
+    ValueError: If the event has no NOV_INS block.
 
 ## `novatel_reply_to_garpos_reply(novatel_reply: 'NovatelRangeEvent') -> 'SV3ReplyData'`
 

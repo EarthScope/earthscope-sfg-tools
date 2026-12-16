@@ -4,13 +4,9 @@
 
 Top-level metadata catalogs aggregating sites, networks, and stations.
 
-## class `CatalogType`
-
-Distinguishes a metadata catalog from a TileDB-data catalog.
-
 ## class `MetaDataCatalog`
 
-Top-level catalog of all networks/stations, in metadata or data mode.
+Top-level metadata catalog of all networks and their station sites.
 
 **Fields**
 
@@ -19,13 +15,8 @@ Top-level catalog of all networks/stations, in metadata or data mode.
 | `name` | `Union` | The catalog name |
 | `networks` | `dict` | Network catalog |
 | `info` | `Union` | Optional catalog meta |
-| `type` | `CatalogType` | Catalog Type (meta-data or data) |
 
 **Methods**
-
-### `MetaDataCatalog.serialize_type(self, value: earthscope_sfg_tools.datamodels.metadata.earthscope.catalogs.CatalogType) -> str`
-
-Serialize the ``CatalogType`` enum as its string value.
 
 ### `MetaDataCatalog.show(self)`
 
@@ -33,11 +24,8 @@ Displays an abridged structured representation of the catalog data.
 
 This is displayed in JSON format.
 
-The method organizes the data into a nested dictionary structure. The
-output format depends on the catalog type:
-- For "Meta-Data", it includes networks, stations, campaigns, and
-  surveys.
-- For "Data", it includes networks, stations, and their shotdata.
+The method organizes the data into a nested dictionary of networks,
+stations, campaigns, and surveys.
 
 The resulting dictionary is serialized into a JSON string and printed
 with indentation for readability.
@@ -77,7 +65,7 @@ Outputs the JSON representation of the catalog data to the console.
 
 ## class `NetworkData`
 
-A named network of stations (sites or data references).
+A named network of station sites.
 
 **Fields**
 
@@ -85,20 +73,3 @@ A named network of stations (sites or data references).
 |---|---|---|
 | `name` | `str` | The network name |
 | `stations` | `dict` | Stations in the network |
-
-## class `StationData`
-
-TileDB URIs for one station's observation data arrays.
-
-**Fields**
-
-| Name | Type | Description |
-|---|---|---|
-| `name` | `str` | The station's name |
-| `shotdata` | `str` | The station's shotdata TileDB URI |
-| `shotdata_pre` | `str` | Pre-update shotdata |
-| `kinpositiondata` | `str` | The station's RINEX derived position TileDB URI |
-| `gnssobsdata` | `str` | The station's raw gnss observables TileDB URI |
-| `gnssobsdata_secondary` | `str` | The station's secondary gnss observables TileDB URI |
-| `imupositiondata` | `str` | The station's position data TileDB URI |
-| `acousticdata` | `str` | The station's acoustic data TileDB URI |

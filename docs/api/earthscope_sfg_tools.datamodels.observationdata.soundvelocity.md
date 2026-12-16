@@ -23,5 +23,5 @@ interpolation safety.
 
 | Name | Type | Description |
 |---|---|---|
-| `depth` | `<pandera.common.AnnotationInfo object at 0x16b2fcc30>` |  |
-| `speed` | `<pandera.common.AnnotationInfo object at 0x16b2fcb90>` |  |
+| `depth` | `<pandera.common.AnnotationInfo object at 0x31740c910>` |  |
+| `speed` | `<pandera.common.AnnotationInfo object at 0x330a8db30>` |  |

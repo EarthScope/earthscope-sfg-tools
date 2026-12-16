@@ -8,7 +8,7 @@ authors = [
 dependencies = [
   "julian>=0.14",
   "numpy>=1.26",
-  "pandas>=2.2,<3",  # tiledb-py dataframe layer (from_pandas) rejects pandas >= 3
+  "pandas>=2.2,<3",
   "pandera>=0.20",
   "pydantic>=2.7",
   "pymap3d>=3.1",
@@ -24,7 +24,9 @@ version = "0.2.1"
 sfg-catalog = "earthscope_sfg_tools.catalog.cli:main"
 
 [project.optional-dependencies]
-iceberg = ["pyiceberg[pyiceberg-core]>=0.12"]
+# Native catalog reads in the sfg SDK: pyiceberg scans, and PyYAML reads the
+# Job that `sfg plan` resolves for them.
+iceberg = ["pyiceberg[pyiceberg-core]>=0.12", "pyyaml>=6"]
 docs = ["myst-parser>=5.1.0"]
 
 [build-system]
@@ -59,6 +61,7 @@ pyiceberg-core = ">=0.7"
 pyarrow = ">=25.0.0,<26"
 sqlalchemy = ">=2.1.4,<3"
 ipykernel = ">=7.4.0,<8"
+pyyaml = ">=6"
 
 [tool.pixi.pypi-dependencies]
 earthscope_sfg_tools = { path = ".", editable = true }

@@ -162,9 +162,10 @@ end exclusive; a date or an RFC 3339 time) select any other window.
 `--columns` picks and orders the columns written, and `--result` writes a
 JSON record as for ingest. `--scope` may also be a network or station alone
 (`cascadia-gorda` or `cascadia-gorda/GCC1`). A table that matches no rows
-writes no file, and an export in which no table has rows fails with exit
-code 1. `--stdout` in place of `--out-dir` writes exactly one table as an
-Arrow IPC stream on standard output.
+writes no file, and an export to `--out-dir` in which no table has rows
+fails with exit code 1. `--stdout` in place of `--out-dir` writes exactly one
+table as an Arrow IPC stream on standard output, with the table's schema
+even when it has no rows (exit code 0).
 
 For one stream, give its log source; a file type alone selects all of its
 streams. Either needs the full `NET/STA/CAMP` scope:
@@ -354,11 +355,12 @@ The exit codes are:
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Fatal error, including an export that matches no rows |
+| 1 | Fatal error, including an export to `--out-dir` that matches no rows |
 | 2 | Invalid or missing arguments |
 | 3 | Partial: some inputs failed and the others were done |
 
 `sfg ingest` is the only way rows enter a catalog; `sfg parse` and
-`sfg export` write files or a stream only. `sfg run`, `sfg plan` and job
-files are planned and not part of this CLI yet. See `sfg --help` and each
-command's `--help` for the available commands and options.
+`sfg export` write files or a stream only. See `sfg --help` and each
+command's `--help` for the available commands and options, and
+`sfg schema job` for the Job document `sfg plan` writes and `sfg run` takes.
+From Python, `earthscope_sfg_tools.sfg.Sfg` runs the same commands.
