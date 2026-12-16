@@ -38,6 +38,9 @@ import (
 //     epoch per distinct log. Logs with no time fix (time status UNKNOWN, or
 //     week 0), or whose epoch time fails gnssiceberg.ValidateEpoch, are
 //     skipped.
+//   - community_standard rows (CommunityStandard, QCPININTGRPLY): one GNSS-A
+//     shot per ping/reply pair that passes the SV3 pairing rules, built as
+//     DFOP00's are (see sv3.Shots).
 func Parse(path string) (fileparse.ParseResults, error) {
 	res := fileparse.NewParseResults(path, fileid.FileTypeQCPIN)
 	events, err := readEvents(path)
@@ -48,6 +51,7 @@ func Parse(path string) (fileparse.ParseResults, error) {
 	fileparse.AddAll(&res, sv3.Attitudes(events, fileid.QCPINAHRS))
 	fileparse.AddAll(&res, sv3.AntennaPositions(events, fileid.QCPINGNSSINS))
 	fileparse.AddAll(&res, novatel.ObsRows(fileid.QCPINRANGEA, rangeEpochs(path, events)))
+	fileparse.AddAll(&res, sv3.Shots(events, fileid.QCPININTGRPLY))
 	return res, nil
 }
 

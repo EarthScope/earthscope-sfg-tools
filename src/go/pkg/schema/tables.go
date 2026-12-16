@@ -497,12 +497,12 @@ type CommunityStandard struct {
 }
 
 // CommunityStandardTable is the gnssa_community_standard table, shared by
-// gnssa_l0 and gnssa_l2; its Sources (DFOP00) apply only to the Level 0 table.
+// gnssa_l0 and gnssa_l2; its Sources (DFOP00, QCPIN) apply only to the Level 0 table.
 var CommunityStandardTable = Define[CommunityStandard]("gnssa_community_standard",
 	"GNSS-A community standard format: one row per shot (ping and reply), antenna positions in ECEF. "+
 		"Transducer positions are null until lever arms are applied (always at Level 0).",
 	Time("T_transmit"),
-	Sources(fileid.DFOP00INTGRPLY),
+	Sources(fileid.DFOP00INTGRPLY, fileid.QCPININTGRPLY),
 	StreamDoc("Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product[.file_type.log_source] when derived"),
 )
 

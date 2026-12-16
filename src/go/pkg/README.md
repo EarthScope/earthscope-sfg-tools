@@ -43,6 +43,7 @@ flowchart LR
     QCPIN --> gnss_observations
     QCPIN --> attitude_ahrs
     QCPIN --> gnss_antenna_positions
+    QCPIN --> gnssa_community_standard
     NOV000 --> inspva
     NOV000 --> insstdev
     NOV000 --> gnss_observations
@@ -86,4 +87,5 @@ flowchart LR
     transceiver_settings --> TCVR00_TCVRCONFIG([TCVR00 · TCVRCONFIG])
     transceiver_settings --> TCVR00_TCVRInfo([TCVR00 · TCVRInfo])
     gnssa_community_standard --> DFOP00_INTG_RPLY([DFOP00 · INTG-RPLY])
+    gnssa_community_standard --> QCPIN_INTG_RPLY([QCPIN · INTG-RPLY])
 ```
