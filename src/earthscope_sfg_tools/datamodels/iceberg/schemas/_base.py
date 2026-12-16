@@ -28,6 +28,8 @@ from pyiceberg.expressions import AlwaysTrue, And, BooleanExpression, EqualTo
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.table.sorting import NullOrder, SortDirection, SortField, SortOrder
+
+from ....sfg.models import Scope
 from pyiceberg.transforms import IdentityTransform, Transform
 from pyiceberg.types import (
     BooleanType,
@@ -112,19 +114,6 @@ def _identity_partitions(names: Iterable[str]) -> tuple[PartitionKey, ...]:
 
 
 @dataclass(frozen=True)
-class Scope:
-    """Partition scope stamped onto every row: Network, Station, Campaign."""
-
-    network: str
-    station: str
-    campaign: str
-
-    def as_columns(self, names: tuple[str, str, str] = SCOPE_NAMES) -> dict[str, str]:
-        """Scope values keyed by the (network, station, campaign) column names."""
-        return dict(zip(names, (self.network, self.station, self.campaign)))
-
-
-@dataclass(frozen=True)
 class TableDef:
     """An Iceberg table definition: name, level, ordered columns and layout.
 
@@ -189,6 +178,14 @@ class TableDef:
         """Dotted catalog name, e.g. ``gnssa_l1.garpos``."""
         return f"{self.namespace}.{self.name}"
 
+    def _scope_columns(self, scope: Scope) -> dict[str, Any]:
+        """The scope's values keyed by this table's scope column names."""
+        if not scope.full:
+            raise ValueError(f"Table {self.name!r} needs a full scope, got {scope}")
+        return dict(
+            zip(self.scope_names, (scope.network, scope.station, scope.campaign))
+        )
+
     def scope_filter(
         self,
         network: str | None = None,
@@ -233,7 +230,7 @@ class TableDef:
         Scope columns (and ``Log_Source`` for Level 0 tables) are stamped onto
         every row; the rows supply everything else.
         """
-        stamp: dict[str, Any] = scope.as_columns(self.scope_names)
+        stamp: dict[str, Any] = self._scope_columns(scope)
         if "Log_Source" in self._by_name:
             if log_source is None:
                 raise ValueError(f"Table {self.name!r} requires a Log_Source")
@@ -256,7 +253,7 @@ class TableDef:
         with nulls, and columns are cast and reordered. Raises on a column the
         schema does not define, a missing required column, or nulls in one.
         """
-        stamp: dict[str, Any] = scope.as_columns(self.scope_names)
+        stamp: dict[str, Any] = self._scope_columns(scope)
         if "Log_Source" in self._by_name:
             if log_source is None:
                 raise ValueError(f"Table {self.name!r} requires a Log_Source")

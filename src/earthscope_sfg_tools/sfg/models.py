@@ -16,8 +16,6 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-SCOPE_NAMES = ("Network", "Station", "Campaign")
-
 
 @dataclass(frozen=True)
 class Scope:
@@ -46,10 +44,6 @@ class Scope:
 
     def __str__(self) -> str:
         return "/".join(p for p in (self.network, self.station, self.campaign) if p)
-
-    def as_columns(self, names: tuple[str, str, str] = SCOPE_NAMES) -> dict[str, str]:
-        """Scope values keyed by the (network, station, campaign) column names."""
-        return dict(zip(names, (self.network, self.station, self.campaign)))
 
 
 @dataclass(frozen=True)

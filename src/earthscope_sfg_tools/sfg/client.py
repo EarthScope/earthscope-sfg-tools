@@ -558,38 +558,15 @@ class Sfg:
             args = ["rinex", "export", "--out-dir", str(work)]
             args += _opt("--file-prefix", file_prefix)
             if settings is not None:
-                if isinstance(settings, Mapping):
-                    settings = dict(settings)
-                elif isinstance(settings, os.PathLike):
-                    settings = Path(settings)
-                meta = RinexMetadata.load(settings)
-                args += ["--settings", str(meta.write(Path(tmp) / "settings.json"))]
-            if paths is not None:
-                if scope is not None:
-                    args += ["--scope", str(_scope(scope))]
-            elif scope is not None:  # checked above: the catalog needs one
-                args += [*self._catalog("export_rinex from the catalog")]
-                args += ["--database", database]
-                args += ["--scope", str(_scope(scope, full=True))]
-                args += _opt("--day", _time(day))
-                args += _opt("--start", _time(start)) + _opt("--end", _time(end))
+                args += ["--settings", str(_settings_file(settings, Path(tmp)))]
+            if paths is None:
+                args += self._rinex_catalog_args(scope, database, day, start, end)
+            elif scope is not None:
+                args += ["--scope", str(_scope(scope))]
             args += _opt("--log-source", log_source)
-            if modulo_ms:
-                args += ["--modulo-ms", str(modulo_ms)]
-            if compression.startswith("crx"):
-                args.append("--hatanaka")
-            if compression.endswith("gz"):
-                args.append("--gzip")
+            args += _rinex_output_args(modulo_ms, compression)
             if qc is not None:
-                args += ["--qc=" + ",".join(qc.outputs), *qc.flags()]
-                if "catalog" in qc.outputs:
-                    if paths is not None:
-                        # From raw files, the catalog is only where QC rows go.
-                        task = "export_rinex with QC to the catalog"
-                        config = self._catalog(task)[:2]  # --config FILE
-                        assert self.catalog is not None
-                        args += [*config, *_opt("--qc-catalog", self.catalog.name)]
-                    args += _opt("--qc-database", qc.database)
+                args += self._rinex_qc_args(qc, from_paths=paths is not None)
             if paths is not None:
                 args += _paths(paths)
             res = self._run(args)
@@ -597,6 +574,37 @@ class Sfg:
                 if o.kind == "file" and o.path:
                     o.path = str(shutil.move(o.path, out_dir / Path(o.path).name))
         return res
+
+    def _rinex_catalog_args(
+        self,
+        scope: Scope | str,
+        database: str,
+        day: date | str | None,
+        start: TimeLike | None,
+        end: TimeLike | None,
+    ) -> list[str]:
+        """The flags that read :meth:`export_rinex`'s stream from the catalog."""
+        return [
+            *self._catalog("export_rinex from the catalog"),
+            "--database",
+            database,
+            "--scope",
+            str(_scope(scope, full=True)),
+            *_opt("--day", _time(day)),
+            *_opt("--start", _time(start)),
+            *_opt("--end", _time(end)),
+        ]
+
+    def _rinex_qc_args(self, qc: QcOptions, from_paths: bool) -> list[str]:
+        """The flags that quality-check the files :meth:`export_rinex` writes."""
+        args = ["--qc=" + ",".join(qc.outputs), *qc.flags()]
+        if "catalog" in qc.outputs:
+            if from_paths:
+                # From raw files, the catalog is only where QC rows go.
+                flags = self._catalog("export_rinex with QC to the catalog")
+                args += ["--qc-catalog" if f == "--catalog" else f for f in flags]
+            args += _opt("--qc-database", qc.database)
+        return args
 
     def check_rinex(
         self,
@@ -739,6 +747,27 @@ def _paths(paths: Paths) -> list[str]:
     if not out:
         raise ValueError("no paths given")
     return out
+
+
+def _settings_file(
+    settings: RinexMetadata | Mapping[str, Any] | PathLike, tmp: Path
+) -> Path:
+    """Write the RINEX header settings into ``tmp`` as ``sfg``'s ``--settings`` file."""
+    if isinstance(settings, Mapping):
+        settings = dict(settings)
+    elif isinstance(settings, os.PathLike):
+        settings = Path(settings)
+    return RinexMetadata.load(settings).write(tmp / "settings.json")
+
+
+def _rinex_output_args(modulo_ms: int, compression: str) -> list[str]:
+    """The flags for the epoch interval and compression of the RINEX written."""
+    args = ["--modulo-ms", str(modulo_ms)] if modulo_ms else []
+    if compression.startswith("crx"):
+        args.append("--hatanaka")
+    if compression.endswith("gz"):
+        args.append("--gzip")
+    return args
 
 
 def _opt(flag: str, value: object) -> list[str]:

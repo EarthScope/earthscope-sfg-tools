@@ -28,7 +28,7 @@ from .models import Result
 
 logger = logging.getLogger("earthscope_sfg_tools.sfg")
 
-EXIT_OK, EXIT_FATAL, EXIT_USAGE, EXIT_PARTIAL = 0, 1, 2, 3
+EXIT_OK, EXIT_USAGE, EXIT_PARTIAL = 0, 2, 3
 
 # Go's log/slog default: "2026/12/14 20:10:49 WARN message k=v".
 _SLOG = re.compile(r"^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d (DEBUG|INFO|WARN|ERROR) ")
