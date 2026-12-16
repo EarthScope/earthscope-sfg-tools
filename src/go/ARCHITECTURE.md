@@ -43,9 +43,10 @@ enforced:
 
 Rules:
 
-1. Only `storage/iceberg` reaches Iceberg catalogs. Nothing else imports
-   iceberg-go's `catalog` or `table` packages, except `schema`, which uses
-   `table` for sort orders and the Arrow schema (never `catalog`).
+1. Only `storage/iceberg` reaches Iceberg catalogs. Nothing else in `pkg/`
+   or `cmd/` imports iceberg-go's `catalog` or `table` packages, except
+   `schema`, which uses `table` for sort orders and the Arrow schema (never
+   `catalog`). The `dev/` programs are outside the layers.
 2. `schema` imports only `fileid` of this module (plus gnsstools, for the
    gnss_observations table). It declares the tables but no databases or
    catalog. `earthscope` imports none of `storage`, `fileparse` or Iceberg's

@@ -2,7 +2,8 @@
 // into the Level 1 gnss_antenna_positions_ppp table, one row per epoch, with
 // each epoch's phase-residual WRMS from the residual file PRIDE writes beside
 // it (res_<yyyyddd>_<site>, or the same with .res). It follows es_sfgtools'
-// kin_to_kin_position_df: times are Mjd + Sod as written, read as UTC, and
+// kin_to_kin_position_df: times are Mjd + Sod as written, which PRIDE gives
+// in GPS time, stored without converting to UTC (the column is GPS time), and
 // WRMS is sqrt(Σ w·r² / Σ w) of the epoch's phase residuals, in millimetres.
 package pride
 
@@ -145,7 +146,8 @@ func kinRow(fields []string) (schema.GNSSAntennaPositionsPPP, error) {
 }
 
 // mjdTime is the time at second sod of Modified Julian Date mjd, to the
-// microsecond.
+// microsecond, on the same scale as mjd and sod (GPS time for kin files): no
+// leap seconds are applied.
 func mjdTime(mjd, sod float64) time.Time {
 	day := mjdEpoch.AddDate(0, 0, int(mjd))
 	return day.Add(time.Duration(math.Round(sod*1e6)) * time.Microsecond)

@@ -114,7 +114,7 @@ prop write.parquet.row-group-size-bytes=16777216
 prop write.target-file-size-bytes=134217728
 # gnssa_l0.attitude_ahrs
 time time
-sources AHRS00.AHRS QCPIN.AHRS
+sources AHRS00.AHRS DFOP00.AHRS QCPIN.AHRS
 1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
 2 time timestamptz true Epoch, UTC
 3 time_instrument double true Instrument-relative time [s]; a device clock reading, kept for drift/reset diagnostics
@@ -148,7 +148,7 @@ check depth 0 10000 - - -
 check speed 0 3800 - - -
 # gnssa_l0.gnss_antenna_positions
 time time
-sources GNSS00.GNSSPSEUDO QCPIN.GNSSINS
+sources DFOP00.GNSSINS GNSS00.GNSSPSEUDO QCPIN.GNSSINS
 1 stream_edid string true Stream EDID, network.station.campaign.file_type.log_source
 2 time timestamptz true Epoch, UTC
 3 ant_x double true Antenna ECEF position X [m]
@@ -280,7 +280,7 @@ spec 1000 stream_edid 1 identity
 prop comment=Transceiver configuration and identity as it reported them (TCVR00): one row per key of each reply. Log source TCVRCONFIG holds the CS (settings, including TAT) and PORT replies; TCVRInfo holds US (unit), FS (firmware) and DIAG (diagnostics).
 # gnssa_l0.gnssa_community_standard
 time T_transmit
-sources DFOP00.INTG-RPLY
+sources DFOP00.INTG-RPLY QCPIN.INTG-RPLY
 1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product[.file_type.log_source] when derived
 2 MT_ID string true ID of mirror transponder
 3 TravelTime double true Corrected travel time [s] (raw range - TAT - trigger delay)
@@ -335,7 +335,7 @@ check roll1 -180 180 - - -
 time time
 sources PRIDE
 1 stream_edid string true Product stream EDID, network.station.campaign.PRIDE[.file_type.log_source of its source stream]
-2 time timestamptz true Epoch, UTC
+2 time timestamptz true Epoch, GPS time (the kin file's Mjd + Sod, not converted to UTC)
 3 ant_x double true Antenna ECEF position X [m]
 4 ant_y double true Antenna ECEF position Y [m]
 5 ant_z double true Antenna ECEF position Z [m]
@@ -439,7 +439,7 @@ check roll0 -180 180 - - -
 check roll1 -180 180 - - -
 # gnssa_l2.gnssa_community_standard
 time T_transmit
-sources DFOP00.INTG-RPLY
+sources DFOP00.INTG-RPLY QCPIN.INTG-RPLY
 1 stream_edid string true Stream EDID: network.station.campaign.file_type.log_source at Level 0, network.station.campaign.product[.file_type.log_source] when derived
 2 MT_ID string true ID of mirror transponder
 3 TravelTime double true Corrected travel time [s] (raw range - TAT - trigger delay)

@@ -1785,19 +1785,28 @@ func TestLayerImports(t *testing.T) {
 		return anyUnder(imp, "github.com/apache/iceberg-go/catalog", "github.com/apache/iceberg-go/table")
 	}
 
-	forbid("schema imports only edid of the repo",
+	forbid("schema imports only fileid of the repo",
 		func(p string) bool { return p == pkgs+"schema" },
-		func(i string) bool { return isRepo(i) && i != pkgs+"edid" })
+		func(i string) bool { return isRepo(i) && i != pkgs+"fileid" })
 	forbid("earthscope stays declarations",
 		func(p string) bool { return p == pkgs+"earthscope" },
 		func(i string) bool {
 			return anyUnder(i, pkgs+"storage", pkgs+"fileparse", pkgs+"convert") || isIcebergGo(i)
 		})
+	// The registry is the one package under fileparse/ that builds Arrow
+	// tables (Build), and is apart from fileparse for that reason (rule 3).
 	forbid("format packages return rows, not Arrow or storage",
-		func(p string) bool { return strings.HasPrefix(p, pkgs+"fileparse/") },
+		func(p string) bool {
+			return strings.HasPrefix(p, pkgs+"fileparse/") && !under(p, pkgs+"fileparse/registry")
+		},
 		func(i string) bool { return anyUnder(i, "github.com/apache/arrow-go", pkgs+"storage") })
+	// The layers are pkg/ and cmd/. The dev/ programs (the dev_constructs.go
+	// design sketch, gen_readme, this test) are not shipped in sfg and sit
+	// outside them.
 	forbid("only storage/iceberg reaches iceberg-go catalogs and tables (schema may use table)",
-		func(p string) bool { return !anyUnder(p, iceberg) && p != pkgs+"schema" },
+		func(p string) bool {
+			return anyUnder(p, mod+"pkg", mod+"cmd") && !anyUnder(p, iceberg) && p != pkgs+"schema"
+		},
 		isIcebergGo)
 	forbid("schema may use iceberg-go/table but not its catalog",
 		func(p string) bool { return p == pkgs+"schema" },

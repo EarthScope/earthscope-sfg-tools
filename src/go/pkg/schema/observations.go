@@ -26,19 +26,18 @@ type GNSSObs struct {
 }
 
 // gnsstoolsObservations is GNSSObs's External definition: exactly what
-// gnssiceberg.EnsureObservationsTable creates, from the definition gnsstools
-// exports. EnsureObservationsTable adds the metadata-cleanup properties to
-// ObservationsTableProperties, so this does too.
+// gnssiceberg.EnsureObservationsTable creates (metadata-cleanup properties
+// included), from gnssiceberg.ObservationsTableDefinition.
 var gnsstoolsObservations = func() *External {
-	order, err := gnssiceberg.ObservationsSortOrder()
+	def, err := gnssiceberg.ObservationsTableDefinition()
 	if err != nil {
-		panic(fmt.Sprintf("gnsstools observations sort order: %v", err))
+		panic(fmt.Sprintf("gnsstools observations table definition: %v", err))
 	}
 	return &External{
-		Schema:     gnssiceberg.ObservationsTableSchema(),
-		Spec:       gnssiceberg.ObservationsPartitionSpec(),
-		SortOrder:  order,
-		Properties: gnssiceberg.WithMetadataCleanup(gnssiceberg.ObservationsTableProperties()),
+		Schema:     def.Schema,
+		Spec:       def.PartitionSpec,
+		SortOrder:  def.SortOrder,
+		Properties: def.Properties,
 	}
 }()
 

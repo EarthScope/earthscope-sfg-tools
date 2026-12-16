@@ -6,8 +6,8 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.0.10
 	github.com/uptrace/bun/driver/sqliteshim v1.3.0
-	gitlab.com/earthscope/gnsstools v0.139.0
-	gitlab.com/earthscope/gnsstools/geodata v0.139.0
+	gitlab.com/earthscope/gnsstools v0.140.0
+	gitlab.com/earthscope/gnsstools/geodata v0.140.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -155,5 +155,3 @@ require (
 )
 
 module github.com/EarthScope/earthscope-sfg-tools/src/go
-
-replace gitlab.com/earthscope/gnsstools/geodata => ../../../../gnsstools-export-obs/geodata

@@ -360,9 +360,11 @@ var TransceiverSettingsTable = Define[TransceiverSettings]("transceiver_settings
 
 // GNSSAntennaPositionsPPP is one gnss_antenna_positions_ppp row: one epoch
 // of a PRIDE PPP-AR kin file (package pride), with the WRMS of its res file.
+// Unlike the Level 0 tables, Time is GPS time as PRIDE writes it, not UTC:
+// earthscope-sfg-workflows reads it as GPS time.
 type GNSSAntennaPositionsPPP struct {
 	Row
-	Time               time.Time `col:"time" doc:"Epoch, UTC"`
+	Time               time.Time `col:"time" doc:"Epoch, GPS time (the kin file's Mjd + Sod, not converted to UTC)"`
 	X                  float64   `col:"ant_x" doc:"Antenna ECEF position X [m]"`
 	Y                  float64   `col:"ant_y" doc:"Antenna ECEF position Y [m]"`
 	Z                  float64   `col:"ant_z" doc:"Antenna ECEF position Z [m]"`
