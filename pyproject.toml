@@ -17,7 +17,7 @@ dependencies = [
   "pyarrow>=17",  # the sfg SDK reads sfg's Arrow output
 ]
 name = "earthscope-sfg-tools"
-version = "0.2.1"
+version = "0.3.0"
 description = "Seafloor geodesy data tools: the sfg Go binary, its Python client, and the Iceberg catalog"
 readme = "README.md"
 license = "MIT"
