@@ -109,6 +109,30 @@ uv add --find-links dist earthscope-sfg-tools
 `uv pip install .` from a checkout builds a wheel for this machine, compiling
 `sfg` if Go is on `PATH`; without Go it installs the Python package alone.
 
+## Releasing to PyPI
+
+`.github/workflows/release.yml` publishes a release when a `v*` tag is pushed.
+It builds the sdist and every platform wheel with `scripts/build_wheels.sh`,
+installs each wheel on Linux (x86_64 and arm64), macOS and Windows and runs its
+`sfg`, then uploads to PyPI through trusted publishing (no API token).
+
+1. Bump `version` in `pyproject.toml` and merge it to `main`.
+2. Tag that commit with the same version and push the tag:
+
+   ```bash
+   git tag v0.3.0 && git push origin v0.3.0
+   ```
+
+The build fails if the tag and `pyproject.toml` disagree. Running the workflow
+by hand (Actions → Release to PyPI → Run workflow) builds and tests the wheels
+without publishing.
+
+One-time setup: on PyPI, add a trusted publisher for the project
+`earthscope-sfg-tools` with owner `EarthScope`, repository
+`earthscope-sfg-tools`, workflow `release.yml` and environment `pypi`; and in
+the GitHub repository create the `pypi` environment (Settings → Environments),
+optionally with required reviewers.
+
 ## Verify the installation
 
 ```bash
