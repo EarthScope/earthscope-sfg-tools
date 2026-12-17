@@ -4,7 +4,6 @@ import json
 import logging
 from pathlib import Path
 
-import pandas as pd
 import pytest
 
 from earthscope_sfg_tools.sonardyne_tools.sv3_operations import (
@@ -13,8 +12,6 @@ from earthscope_sfg_tools.sonardyne_tools.sv3_operations import (
     SV3PairingRules,
     build_shotdata,
     dfop00_to_shotdata,
-    novatel_interrogation_to_garpos_interrogation,
-    novatel_reply_to_garpos_reply,
     pair_events,
     parse_dfop00_lines,
     parse_jsonl_lines,
@@ -175,6 +172,7 @@ class TestDfop00Errors:
             result = dfop00_to_shotdata(bad, log)
         except Exception as exc:
             pytest.fail(f"dfop00_to_shotdata raised on corrupt input: {exc}")
+        assert result is None
 
 
 # ---------------------------------------------------------------------------
@@ -213,7 +211,7 @@ class TestPairEvents:
         with open(FIXTURE, encoding="utf-8") as f:
             lines = f.readlines()
         # Feed only range events (strip interrogation lines)
-        range_lines = [l for l in lines if '"range"' in l]
+        range_lines = [line for line in lines if '"range"' in line]
         events = parse_jsonl_lines(range_lines)
         pairs = list(pair_events(events))
         assert pairs == []

@@ -2,7 +2,7 @@
 
 from .benchmark import Benchmark, Transponder
 from .campaign import Campaign, Survey, SurveyType, classify_survey_type
-from .catalogs import CatalogType, MetaDataCatalog, NetworkData, StationData
+from .catalogs import MetaDataCatalog, NetworkData
 from .site import Site, import_site
 from .vessel import Vessel, import_vessel
 
@@ -10,10 +10,8 @@ __all__ = [
     "Benchmark",
     "Transponder",
     "Campaign",
-    "CatalogType",
     "MetaDataCatalog",
     "NetworkData",
-    "StationData",
     "Survey",
     "Site",
     "import_site",

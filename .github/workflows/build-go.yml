@@ -18,24 +18,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            pixi-env: tiledb
-          - os: macos-latest   # arm64
-            pixi-env: tiledb
-          - os: windows-latest
-            pixi-env: tiledb
-            
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
     runs-on: ${{ matrix.os }}
 
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up pixi
-        uses: prefix-dev/setup-pixi@v0.8.3
-        with:
-          environments: ${{ matrix.pixi-env }}
-          locked: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -43,61 +31,37 @@ jobs:
           go-version-file: src/go/go.mod
           cache-dependency-path: src/go/go.sum
 
-
+      # The binary is pure Go (no CGO), so it needs no C toolchain or conda env.
       - name: Build Go binary (Unix)
         if: runner.os != 'Windows'
-        run: pixi run -e ${{ matrix.pixi-env }} build-go
+        run: make -B
+        working-directory: src/go
 
-      # The Makefile is Unix-only (make + shell conditionals) and conda-on-Windows
-      # lays headers/libs out under Library/{include,lib} rather than the Unix
-      # {include,lib}, so Windows gets its own build step instead of `make`.
-      # pixi's win-64 `go-cgo` dependency pulls in a MinGW-w64 gcc that links fine
-      # against conda-forge's (MSVC-built) tiledb win-64 package -- verified below
-      # by actually running the resulting exe, not just checking that link succeeded.
+      # Unit tests plus dev/verify (schema goldens, layer rules, README diagram).
+      - name: Go tests
+        if: runner.os != 'Windows'
+        run: go test ./...
+        working-directory: src/go
+
+      # The Makefile is Unix-only (make + shell conditionals), so Windows runs
+      # go build directly and checks the resulting exe starts.
       - name: Build Go binary (Windows)
         if: runner.os == 'Windows'
         shell: bash
+        working-directory: src/go
         run: |
           set -euxo pipefail
-          PREFIX="$(pwd)/.pixi/envs/${{ matrix.pixi-env }}/Library"
-          mkdir -p src/go/build
-          cd src/go
-          pixi run -e ${{ matrix.pixi-env }} bash -c "
-            set -euxo pipefail
-            CGO_ENABLED=1 GOOS=windows GOARCH=amd64 \
-            CGO_CFLAGS='-I${PREFIX}/include' \
-            CGO_LDFLAGS='-L${PREFIX}/lib -ltiledb' \
-            go build -o build/sfg_windows_amd64.exe -buildvcs=false ./cmd
-            PATH=\"${PREFIX}/bin:\$PATH\" ./build/sfg_windows_amd64.exe --help >/dev/null
-          "
-  commit-binaries:
-    needs: build
-    if: github.event_name == 'push'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
+          mkdir -p build
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o build/sfg_windows_amd64.exe -buildvcs=false ./cmd/sfg
+          ./build/sfg_windows_amd64.exe --help >/dev/null
 
-    steps:
-      - uses: actions/checkout@v4
+      # Binaries are not committed: platform wheels bundle sfg (hatch_build.py)
+      # and a source checkout builds it with `make`. Each run keeps its
+      # binaries as a downloadable artifact instead.
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Download all platform binaries
-        uses: actions/download-artifact@v4
-        with:
-          pattern: go-binary-*
-          path: src/go/build/
-          merge-multiple: true
-
-      - name: Make binaries executable
-        run: chmod +x src/go/build/sfg_*
-
-      - name: Commit and push
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add src/go/build/sfg_*
-          git diff --staged --quiet && echo "No binary changes." || (
-            git commit -m "chore: update pre-built Go binaries [skip ci]" &&
-            git push
-          )
+          name: sfg-${{ runner.os }}
+          path: src/go/build/sfg_*
+          if-no-files-found: error
+          retention-days: 14

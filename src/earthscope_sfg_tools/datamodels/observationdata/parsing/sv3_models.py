@@ -196,14 +196,23 @@ class SonardyneAHRSData(BaseModel):
     both together.
     """
 
-    acx: Decimal | None = Field(default=None, description="Acceleration X axis in m/s^2")
-    acy: Decimal | None = Field(default=None, description="Acceleration Y axis in m/s^2")
-    acz: Decimal | None = Field(default=None, description="Acceleration Z axis in m/s^2")
+    acx: Decimal | None = Field(
+        default=None, description="Acceleration X axis in m/s^2"
+    )
+    acy: Decimal | None = Field(
+        default=None, description="Acceleration Y axis in m/s^2"
+    )
+    acz: Decimal | None = Field(
+        default=None, description="Acceleration Z axis in m/s^2"
+    )
     h: Decimal | None = Field(
         default=None, description="Heading in degrees", ge=Decimal(0), le=Decimal(360)
     )
     h_mag: Decimal | None = Field(
-        default=None, description="Magnetic heading in degrees", ge=Decimal(0), le=Decimal(360)
+        default=None,
+        description="Magnetic heading in degrees",
+        ge=Decimal(0),
+        le=Decimal(360),
     )
     p: Decimal | None = Field(
         default=None, description="Pitch in degrees", ge=Decimal(-90), le=Decimal(90)
@@ -253,8 +262,24 @@ class SonardyneObservations(BaseModel):
     NOV_HEADING: SonardyneHeadingData | None = Field(
         default=None, description="Sonardyne heading data"
     )
-    NOV_INS: SonardyneINSData | None = Field(default=None, description="Sonardyne INS data")
+    NOV_INS: SonardyneINSData | None = Field(
+        default=None, description="Sonardyne INS data"
+    )
     NOV_RANGE: SonardyneRangeData | None = Field(description="Sonardyne range data")
+
+    @field_validator(
+        "AHRS", "GNSS", "NOV_HEADING", "NOV_INS", "NOV_RANGE", mode="before"
+    )
+    @classmethod
+    def _coerce_error_code_to_none(cls, value: object) -> object:
+        """Treat a sensor error code (e.g. ``"ERR3"`` for no GNSS fix) as a missing block.
+
+        The SV3 logs a string in place of the block when a sensor has no data;
+        rejecting it would drop the whole event, including its range.
+        """
+        if isinstance(value, str):
+            return None
+        return value
 
 
 class SonardyneRangeEvent(BaseModel):

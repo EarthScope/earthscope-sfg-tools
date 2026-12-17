@@ -40,13 +40,12 @@ pixi shell
 
 ### Named environments in this repo
 - `default`
-- `tiledb`
 - `geolab`
 
 Activate a specific one:
 
 ```bash
-pixi shell -e tiledb
+pixi shell -e geolab
 ```
 
 Exit the shell:
@@ -76,7 +75,7 @@ pixi run build-go
 Run a task in a specific environment:
 
 ```bash
-pixi run -e tiledb build-go
+pixi run -e geolab build-go
 ```
 
 ## 5) Run code with pixi
@@ -95,7 +94,7 @@ pixi run python path/to/script.py
 
 ### Run code in a specific environment
 ```bash
-pixi run -e geolab python -c "import tiledb; print(tiledb.__version__)"
+pixi run -e geolab jupyter lab
 ```
 
 ## 6) Helpful tips
@@ -117,7 +116,7 @@ pixi add numpy
 
 #### Add a conda package to a feature/environment
 ```bash
-pixi add --feature tiledb tiledb
+pixi add --feature jupyter jupyterlab
 ```
 
 #### Add a PyPI package
@@ -134,7 +133,7 @@ pixi add --feature dev pytest-cov
 
 ```bash
 pixi remove numpy
-pixi remove --feature tiledb tiledb
+pixi remove --feature jupyter jupyterlab
 pixi remove --pypi requests
 ```
 

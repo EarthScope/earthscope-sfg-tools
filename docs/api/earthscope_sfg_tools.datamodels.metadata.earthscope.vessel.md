@@ -2,11 +2,11 @@
 
 `earthscope_sfg_tools.datamodels.metadata.earthscope.vessel`
 
-_No docstring._
+Vessel metadata model and supporting equipment/sensor sub-models.
 
 ## class `AcousticTransceiver`
 
-_No docstring._
+Acoustic transceiver (modem electronics) used to drive the transducer.
 
 **Fields**
 
@@ -16,13 +16,13 @@ _No docstring._
 | `serialNumber` | `str` |  |
 | `frequency` | `str` | The frequency of the transceiver, e.g MF/LMF |
 | `start` | `datetime` |  |
-| `triggerDelay` | `float \| None` | The trigger delay in seconds |
-| `delayIncludedInTWTT` | `bool \| None` | Whether the delay is included in the TWTT |
-| `end` | `datetime.datetime \| None` | The end date of the transceiver usage |
+| `triggerDelay` | `Union` | The trigger delay in seconds |
+| `delayIncludedInTWTT` | `Union` | Whether the delay is included in the TWTT |
+| `end` | `Union` | The end date of the transceiver usage |
 
 ## class `AcousticTransducer`
 
-_No docstring._
+Acoustic transducer (transmit/receive element) deployed on the vessel.
 
 **Fields**
 
@@ -32,7 +32,7 @@ _No docstring._
 | `serialNumber` | `str` |  |
 | `frequency` | `str` |  |
 | `start` | `datetime` |  |
-| `end` | `datetime.datetime \| None` |  |
+| `end` | `Union` |  |
 
 ## class `AtdOffset`
 
@@ -42,18 +42,18 @@ The offset of the transducer from the GNSS antenna
 
 | Name | Type | Description |
 |---|---|---|
-| `serialNumber` | `str \| None` | The transducer serial number associated with the offset |
+| `serialNumber` | `Union` | The transducer serial number associated with the offset |
 | `x` | `float` | X offset: Relative position of the transducer to the GNSS antenna |
 | `y` | `float` | Y offset: Relative position of the transducer to the GNSS antenna |
 | `z` | `float` | Z offset: Relative position of the transducer to the GNSS antenna |
 
 ## class `EquipmentType`
 
-_No docstring._
+Identifiers for vessel equipment collections (used for generic CRUD).
 
 ## class `GnssAntenna`
 
-_No docstring._
+GNSS antenna mounted on the vessel for a given time interval.
 
 **Fields**
 
@@ -62,14 +62,14 @@ _No docstring._
 | `type` | `str` |  |
 | `serialNumber` | `str` |  |
 | `start` | `datetime` |  |
-| `order` | `str \| None` |  |
-| `model` | `str \| None` |  |
-| `radomeSerialNumber` | `str \| None` |  |
-| `end` | `datetime.datetime \| None` |  |
+| `order` | `Union` |  |
+| `model` | `Union` |  |
+| `radomeSerialNumber` | `Union` |  |
+| `end` | `Union` |  |
 
 ## class `GnssReceiver`
 
-_No docstring._
+GNSS receiver installed on the vessel for a given time interval.
 
 **Fields**
 
@@ -78,13 +78,16 @@ _No docstring._
 | `type` | `str` |  |
 | `serialNumber` | `str` |  |
 | `start` | `datetime` |  |
-| `model` | `str \| None` | The model of the receiver |
-| `firmwareVersion` | `str \| None` | The firmware version of the receiver |
-| `end` | `datetime.datetime \| None` |  |
+| `satelliteSystem` | `Union` | The satellite systems logged on the receiver |
+| `firmwareVersion` | `Union` | The firmware version of the receiver |
+| `end` | `Union` |  |
+| `elevationCutoff` | `Union` | The elevation cutoff (deg) for the receiver |
+| `temperatureStabilization` | `Union` | (none or tolerance in degrees C) |
+| `additionalInformation` | `Union` | Any additional information about the receiver |
 
 ## class `ImuSensor`
 
-_No docstring._
+Inertial measurement unit installed on the vessel.
 
 **Fields**
 
@@ -93,12 +96,12 @@ _No docstring._
 | `type` | `str` |  |
 | `serialNumber` | `str` |  |
 | `start` | `datetime` |  |
-| `model` | `str \| None` |  |
-| `end` | `datetime.datetime \| None` |  |
+| `model` | `Union` |  |
+| `end` | `Union` |  |
 
 ## class `Vessel`
 
-_No docstring._
+Vessel metadata: identity, deployment dates, and onboard equipment lists.
 
 **Fields**
 
@@ -107,9 +110,9 @@ _No docstring._
 | `name` | `str` | The 4 digit name of the vessel |
 | `type` | `str` | The type of the vessel. e.g. waveglider |
 | `model` | `str` | The model of the vessel |
-| `serialNumber` | `str \| None` |  |
-| `start` | `datetime.datetime \| None` |  |
-| `end` | `datetime.datetime \| None` |  |
+| `serialNumber` | `Union` |  |
+| `start` | `Union` |  |
+| `end` | `Union` |  |
 | `imuSensors` | `list` |  |
 | `atdOffsets` | `list` |  |
 | `gnssAntennas` | `list` |  |

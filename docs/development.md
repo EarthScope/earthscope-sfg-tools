@@ -21,8 +21,8 @@ pixi task list
 ## Running a task in a specific environment
 
 ```bash
-pixi run -e tiledb build-go
-pixi run -e geolab python -c "import tiledb; print(tiledb.__version__)"
+pixi run -e geolab build-go
+pixi run -e geolab jupyter lab
 ```
 
 ## Managing dependencies
@@ -32,7 +32,7 @@ pixi run -e geolab python -c "import tiledb; print(tiledb.__version__)"
 pixi add numpy
 
 # Add a package to a specific feature/environment
-pixi add --feature tiledb tiledb
+pixi add --feature jupyter jupyterlab
 
 # Add a PyPI package
 pixi add --pypi requests
@@ -63,5 +63,5 @@ GitHub Actions runs on push/PR to `main` when `src/`, `tests/`, or
 `pyproject.toml` change:
 
 1. Ruff format check
-2. Build Go binaries (in `tiledb` environment)
-3. `pytest` test suite (in `tiledb` environment)
+2. Build Go binaries
+3. `pytest` test suite

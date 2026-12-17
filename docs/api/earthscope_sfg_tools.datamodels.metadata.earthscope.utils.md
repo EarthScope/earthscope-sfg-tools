@@ -2,11 +2,11 @@
 
 `earthscope_sfg_tools.datamodels.metadata.earthscope.utils`
 
-_No docstring._
+Utility helpers, mixins, and shared validators for metadata models.
 
 ## class `AttributeUpdater`
 
-_No docstring._
+Mixin providing recursive ``update_attributes`` for Pydantic metadata models.
 
 **Methods**
 
@@ -41,15 +41,15 @@ additional_data : Dict[str, Any]
 
 ## class `Location`
 
-_No docstring._
+Geographic location: latitude, longitude, and (optional) elevation.
 
 **Fields**
 
 | Name | Type | Description |
 |---|---|---|
-| `latitude` | `float \| None` | The latitude of the location. |
-| `longitude` | `float \| None` | The longitude of the location. |
-| `elevation` | `float \| None` | The elevation of the location. |
+| `latitude` | `Union` | The latitude of the location. |
+| `longitude` | `Union` | The longitude of the location. |
+| `elevation` | `Union` | The elevation of the location. |
 
 **Methods**
 

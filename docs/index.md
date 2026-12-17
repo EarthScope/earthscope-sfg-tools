@@ -7,12 +7,10 @@ Seafloor Geodesy (SFG) processing at EarthScope.
 
 | Module | Description |
 |--------|-------------|
-| `novatel_tools` | Parse NovAtel GNSS receiver logs; convert to RINEX |
-| `rinex_tools` | RINEX file I/O and quality control |
+| `novatel_tools` | Parse NovAtel GNSS receiver logs (RINEX is `sfg.Sfg.export_rinex`) |
 | `sonardyne_tools` | Parse Sonardyne acoustic instrument data (SV3 format) |
 | `datamodels` | Pydantic/Pandera data models and validation for SFG data |
 | `seafloor_site_tools` | Sound speed profile utilities |
-| `tiledb_integration` | Optional TileDB array schema and storage integration |
 | `utils` | Shared utility helpers used by downstream workflows |
 
 ## What this package does NOT own

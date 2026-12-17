@@ -1,12 +1,9 @@
-"""Novatel receiver tooling: ASCII/binary log parsing and RINEX conversion."""
+"""NovAtel receiver tooling: RANGEA parsing.
 
-from .novatel_ascii_operations import nova2rnx, novatel_ascii_2rinex
-from .novatel_to_rinex_operations import (
-    nov0002rnx,
-    novatel_binary_2rinex,
-    novatel_binary_2rinex as novatel_2rinex,
-)
-from ..rinex_tools.quality_control import rnxqc
+RINEX conversion of NovAtel files is ``earthscope_sfg_tools.sfg.Sfg.export_rinex``.
+"""
+
+from .novatel_ascii_operations import qcpin_to_novatelpin
 from .rangea_parser import (
     GNSSEpoch,
     GNSSSystem,
@@ -16,4 +13,3 @@ from .rangea_parser import (
     epoch_to_dict,
     extract_rangea_from_qcpin,
 )
-from .utils import MetadataModel

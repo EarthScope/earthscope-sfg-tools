@@ -2,7 +2,7 @@
 
 `earthscope_sfg_tools.sonardyne_tools.sv3_operations`
 
-_No docstring._
+Operations on Sonardyne SV3 DFOP00 logs: parsing, merging, and GARPOS export.
 
 ## class `PairResult`
 
@@ -17,7 +17,7 @@ Outcome of pairing one interrogation with one reply.
 
 ## class `RejectionReason`
 
-_No docstring._
+Reasons an interrogation/reply pair may be rejected during validation.
 
 ## class `SV3PairingRules`
 
@@ -114,11 +114,14 @@ into an :class:`SV3InterrogationData` object.
 
 Args:
     novatel_interrogation: Parsed Novatel interrogation event containing GNSS
-        position, AHRS attitude, and a common timestamp.
+        position, NOV_INS attitude, and a common timestamp.
 
 Returns:
     An :class:`SV3InterrogationData` instance with ECEF position, attitude,
     position standard deviations, and ping time (GPS time).
+
+Raises:
+    ValueError: If the event has no NOV_INS block.
 
 ## `novatel_reply_to_garpos_reply(novatel_reply: 'NovatelRangeEvent') -> 'SV3ReplyData'`
 
@@ -130,12 +133,17 @@ hardware trigger delay from the raw range, and packages all fields into an
 :class:`SV3ReplyData` object.
 
 Args:
-    novatel_reply: Parsed Novatel range event containing GNSS position, AHRS
+    novatel_reply: Parsed Novatel range event containing GNSS position, NOV_INS
         attitude, acoustic range diagnostics, and a common timestamp.
 
 Returns:
     An :class:`SV3ReplyData` instance with ECEF position, attitude, acoustic
     diagnostics, TAT, one-way travel time, and return time (GPS time).
+
+Raises:
+    ValueError: If the event has no NOV_INS block. See
+        :func:`novatel_interrogation_to_garpos_interrogation` for why
+        NOV_INS is used unconditionally rather than AHRS.
 
 ## `pair_events(events: 'Iterable[NovatelInterrogationEvent | NovatelRangeEvent]') -> 'Iterator[tuple[SV3InterrogationData, SV3ReplyData]]'`
 

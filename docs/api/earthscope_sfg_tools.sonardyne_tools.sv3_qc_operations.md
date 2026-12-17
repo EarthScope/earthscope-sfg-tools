@@ -2,7 +2,7 @@
 
 `earthscope_sfg_tools.sonardyne_tools.sv3_qc_operations`
 
-_No docstring._
+Quality-control operations for Sonardyne SV3 logs: per-day batching and shot-data extraction.
 
 ## `batch_qc_by_day(dataframes: 'list[pd.DataFrame]', date_column: 'str' = 'pingTime') -> 'dict[str, pd.DataFrame]'`
 

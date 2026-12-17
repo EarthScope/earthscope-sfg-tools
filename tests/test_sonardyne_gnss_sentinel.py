@@ -10,13 +10,9 @@ Regression test for: https://github.com/EarthScope/earthscope-sfg-tools/issues
 
 from decimal import Decimal
 
-import pytest
-from pydantic import ValidationError
 
 from earthscope_sfg_tools.datamodels.observationdata.parsing.sv3_models import (
-    SV3GPSQuality,
     SonardyneGNSSData,
-    TimeData,
 )
 
 
@@ -27,7 +23,6 @@ from earthscope_sfg_tools.datamodels.observationdata.parsing.sv3_models import (
 
 def _make_time() -> dict:
     """Minimal TimeData dict accepted by the model."""
-    import datetime
     from earthscope_sfg_tools.datamodels.observationdata.constants import (
         GNSS_START_TIME,
     )

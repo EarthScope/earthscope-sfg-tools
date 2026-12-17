@@ -1,0 +1,514 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "exec": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "workers": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "workers"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "select": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "log_sources": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "scope": {
+          "type": "string"
+        },
+        "tables": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "window": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "end": {
+                  "type": "string"
+                },
+                "start": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "start",
+                "end"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "scope",
+        "tables",
+        "log_sources",
+        "window",
+        "columns"
+      ],
+      "type": "object"
+    },
+    "sink": {
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "catalog_id": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                },
+                "location": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "properties": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "region": {
+                  "type": "string"
+                },
+                "schema": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "uri": {
+                  "type": "string"
+                },
+                "warehouse": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "uri",
+                "warehouse",
+                "region",
+                "catalog_id",
+                "properties",
+                "database",
+                "schema",
+                "location"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dir": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "qc": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "catalog": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "catalog_id": {
+                          "type": "string"
+                        },
+                        "database": {
+                          "type": "string"
+                        },
+                        "location": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "properties": {
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "type": [
+                            "object",
+                            "null"
+                          ]
+                        },
+                        "region": {
+                          "type": "string"
+                        },
+                        "schema": {
+                          "type": "string"
+                        },
+                        "type": {
+                          "type": "string"
+                        },
+                        "uri": {
+                          "type": "string"
+                        },
+                        "warehouse": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "name",
+                        "type",
+                        "uri",
+                        "warehouse",
+                        "region",
+                        "catalog_id",
+                        "properties",
+                        "database",
+                        "schema",
+                        "location"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "log_source": {
+                  "type": "string"
+                },
+                "output": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                },
+                "report_format": {
+                  "type": "string"
+                },
+                "table_format": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "output",
+                "report_format",
+                "table_format",
+                "log_source",
+                "catalog"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rinex": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "compression": {
+                  "type": "string"
+                },
+                "modulo_ms": {
+                  "type": "integer"
+                },
+                "qc": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": false,
+                      "properties": {
+                        "catalog": {
+                          "anyOf": [
+                            {
+                              "additionalProperties": false,
+                              "properties": {
+                                "catalog_id": {
+                                  "type": "string"
+                                },
+                                "database": {
+                                  "type": "string"
+                                },
+                                "location": {
+                                  "type": "string"
+                                },
+                                "name": {
+                                  "type": "string"
+                                },
+                                "properties": {
+                                  "additionalProperties": {
+                                    "type": "string"
+                                  },
+                                  "type": [
+                                    "object",
+                                    "null"
+                                  ]
+                                },
+                                "region": {
+                                  "type": "string"
+                                },
+                                "schema": {
+                                  "type": "string"
+                                },
+                                "type": {
+                                  "type": "string"
+                                },
+                                "uri": {
+                                  "type": "string"
+                                },
+                                "warehouse": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "name",
+                                "type",
+                                "uri",
+                                "warehouse",
+                                "region",
+                                "catalog_id",
+                                "properties",
+                                "database",
+                                "schema",
+                                "location"
+                              ],
+                              "type": "object"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "log_source": {
+                          "type": "string"
+                        },
+                        "output": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": [
+                            "array",
+                            "null"
+                          ]
+                        },
+                        "report_format": {
+                          "type": "string"
+                        },
+                        "table_format": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "output",
+                        "report_format",
+                        "table_format",
+                        "log_source",
+                        "catalog"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "settings": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "settings",
+                "modulo_ms",
+                "compression",
+                "qc"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "catalog",
+        "dir",
+        "format",
+        "prefix",
+        "rinex",
+        "qc"
+      ],
+      "type": "object"
+    },
+    "source": {
+      "additionalProperties": false,
+      "properties": {
+        "catalog": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "catalog_id": {
+                  "type": "string"
+                },
+                "database": {
+                  "type": "string"
+                },
+                "location": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "properties": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "region": {
+                  "type": "string"
+                },
+                "schema": {
+                  "type": "string"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "uri": {
+                  "type": "string"
+                },
+                "warehouse": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "type",
+                "uri",
+                "warehouse",
+                "region",
+                "catalog_id",
+                "properties",
+                "database",
+                "schema",
+                "location"
+              ],
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "file_types": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "read_as": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "paths",
+        "file_types",
+        "read_as",
+        "catalog"
+      ],
+      "type": "object"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "source",
+    "select",
+    "sink"
+  ],
+  "title": "sfg Job",
+  "type": "object"
+}

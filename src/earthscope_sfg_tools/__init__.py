@@ -11,10 +11,3 @@ __all__ = [
     "seafloor_site_tools",
     "sonardyne_tools",
 ]
-
-try:
-    from . import tiledb_integration
-
-    __all__.append("tiledb_integration")
-except ImportError:
-    pass

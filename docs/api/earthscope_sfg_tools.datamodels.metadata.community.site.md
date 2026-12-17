@@ -2,7 +2,7 @@
 
 `earthscope_sfg_tools.datamodels.metadata.community.site`
 
-_No docstring._
+Community-standard SFGDTSF site metadata model.
 
 ## class `SFGDTSFSite`
 

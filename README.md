@@ -7,10 +7,9 @@ Seafloor Geodesy processing.
 
 This repo is the home for:
 
-- NovAtel parsing/conversion (`novatel_tools`, `rinex_tools`)
+- NovAtel parsing (`novatel_tools`)
 - Sonardyne parsing (`sonardyne_tools`)
 - Shared data models (`datamodels`)
-- TileDB schema/array integration (`tiledb_integration`)
 - Shared utility helpers used by downstream workflows
 
 This repo intentionally does **not** own orchestration logic (pipeline

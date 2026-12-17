@@ -197,7 +197,7 @@ def novatel_interrogation_to_garpos_interrogation(
         position standard deviations, and ping time (GPS time).
 
     Raises:
-        ValueError: If the event has no NOV_INS block. 
+        ValueError: If the event has no NOV_INS block.
     """
     if novatel_interrogation.observations.NOV_INS is None:
         raise ValueError("Interrogation event has no NOV_INS block")

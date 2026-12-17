@@ -5,8 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from earthscope_sfg_tools.novatel_tools.rinex_metadata import RinexMetadata
-from earthscope_sfg_tools.novatel_tools.utils import get_metadatav2
+from earthscope_sfg_tools.sfg import RinexMetadata
 
 
 @pytest.mark.parametrize(
@@ -29,9 +28,9 @@ def test_antenna_normalization_round_trip(tmp_path, value, expected):
     assert RinexMetadata.load(path).antenna_model == expected
 
 
-def test_defaults_and_legacy_helper_normalize_antenna():
+def test_defaults_normalize_antenna():
     assert RinexMetadata(marker_name="SITE").antenna_model == "NOV850          NONE"
-    assert get_metadatav2("SITE")["antenna_model"] == "NOV850          NONE"
+    assert RinexMetadata.load(site="SITE").antenna_model == "NOV850          NONE"
 
 
 @pytest.mark.parametrize(

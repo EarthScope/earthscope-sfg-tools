@@ -5,10 +5,8 @@ from .community.posfilter_models import INSPVAASchema, INSSTDEVSchema
 from .garpos.observables import (
     AcousticDataFrame,
     GARPOSShotDataFrame,
-    IMUPositionDataFrame,
 )
 from .parsing.log_models import SV3InterrogationData, SV3ReplyData
-from .parsing.ppp import KinPositionDataFrame
 from .parsing.sv3_models import (
     NovatelInterrogationEvent,
     NovatelRangeEvent,
@@ -20,10 +18,8 @@ from .soundvelocity import SoundVelocityDataFrame
 __all__ = [
     "AcousticDataFrame",
     "GARPOSShotDataFrame",
-    "IMUPositionDataFrame",
     "INSPVAASchema",
     "INSSTDEVSchema",
-    "KinPositionDataFrame",
     "NovatelInterrogationEvent",
     "NovatelRangeEvent",
     "SonardyneInterrogationEvent",

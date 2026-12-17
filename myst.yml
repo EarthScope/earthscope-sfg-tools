@@ -1,6 +1,7 @@
 version: 1
 extends:
   - https://raw.githubusercontent.com/EarthScope/CloudDocs/main/es_config/earthscope.yml
+
 project:
   id: earthscope-sfg-tools
   title: EarthScope SFG Tools
@@ -22,6 +23,15 @@ project:
     - title: Tools
       children:
         - file: docs/api/index.md
+        - title: Catalog
+          children:
+            - title: General
+              children:
+                - file: docs/api/earthscope_sfg_tools.catalog.cli.md
+                - file: docs/api/earthscope_sfg_tools.catalog.posfilter.md
+                - file: docs/api/earthscope_sfg_tools.catalog.reader.md
+                - file: docs/api/earthscope_sfg_tools.catalog.site.md
+                - file: docs/api/earthscope_sfg_tools.catalog.timescales.md
         - title: Data Models
           children:
             - title: Community
@@ -46,28 +56,25 @@ project:
             - title: Parsing
               children:
                 - file: docs/api/earthscope_sfg_tools.datamodels.observationdata.parsing.log_models.md
-                - file: docs/api/earthscope_sfg_tools.datamodels.observationdata.parsing.ppp.md
                 - file: docs/api/earthscope_sfg_tools.datamodels.observationdata.parsing.sv3_models.md
         - title: NovAtel Tools
           children:
             - title: General
               children:
                 - file: docs/api/earthscope_sfg_tools.novatel_tools.novatel_ascii_operations.md
-                - file: docs/api/earthscope_sfg_tools.novatel_tools.novatel_to_rinex_operations.md
                 - file: docs/api/earthscope_sfg_tools.novatel_tools.rangea_parser.md
-                - file: docs/api/earthscope_sfg_tools.novatel_tools.rinex_metadata.md
-                - file: docs/api/earthscope_sfg_tools.novatel_tools.utils.md
-        - title: RINEX Tools
-          children:
-            - title: General
-              children:
-                - file: docs/api/earthscope_sfg_tools.rinex_tools.metadata.md
-                - file: docs/api/earthscope_sfg_tools.rinex_tools.quality_control.md
         - title: Seafloor Site Tools
           children:
             - title: General
               children:
                 - file: docs/api/earthscope_sfg_tools.seafloor_site_tools.soundspeed_operations.md
+        - title: Sfg
+          children:
+            - title: General
+              children:
+                - file: docs/api/earthscope_sfg_tools.sfg.client.md
+                - file: docs/api/earthscope_sfg_tools.sfg.errors.md
+                - file: docs/api/earthscope_sfg_tools.sfg.models.md
         - title: Sonardyne Tools
           children:
             - title: General
@@ -78,10 +85,7 @@ project:
           children:
             - title: General
               children:
-                - file: docs/api/earthscope_sfg_tools.utils.go_runner.md
-                - file: docs/api/earthscope_sfg_tools.utils.go_utils.md
                 - file: docs/api/earthscope_sfg_tools.utils.misc.md
-                - file: docs/api/earthscope_sfg_tools.utils.system_utils.md
 site:
   options:
     base_url: /earthscope_sfg_tools
