@@ -25,7 +25,7 @@ END_OF_HEADER = "END OF HEADER"
 def _read_kin(path: Path) -> tuple[list[str], list[str]]:
     """Return (header_lines, data_lines) split at END OF HEADER."""
     lines = path.read_text().splitlines()
-    split = next(i for i, l in enumerate(lines) if END_OF_HEADER in l)
+    split = next(i for i, line in enumerate(lines) if END_OF_HEADER in line)
     # line after END OF HEADER is the column label row; data starts one further
     return lines[: split + 1], lines[split + 2 :]
 
@@ -65,14 +65,14 @@ class TestKinFileStructure:
 
     def test_header_contains_station(self):
         header, _ = _read_kin(FIXTURE)
-        station_lines = [l for l in header if "STATION" in l]
+        station_lines = [line for line in header if "STATION" in line]
         assert len(station_lines) == 1
         assert "gcc1" in station_lines[0].lower()
 
     def test_header_contains_obs_epochs(self):
         header, _ = _read_kin(FIXTURE)
-        assert any("OBS FIRST EPOCH" in l for l in header)
-        assert any("OBS LAST EPOCH" in l for l in header)
+        assert any("OBS FIRST EPOCH" in line for line in header)
+        assert any("OBS LAST EPOCH" in line for line in header)
 
     def test_header_lists_fields(self):
         """Header must describe Mjd, Sod, Latitude, Longitude, Height."""
@@ -91,7 +91,7 @@ class TestKinDataContent:
     @pytest.fixture(scope="class")
     def records(self):
         _, data_lines = _read_kin(FIXTURE)
-        return [_parse_data_line(l) for l in data_lines if l.strip()]
+        return [_parse_data_line(line) for line in data_lines if line.strip()]
 
     def test_epoch_count(self, records):
         """Fixture should contain 451 epochs."""

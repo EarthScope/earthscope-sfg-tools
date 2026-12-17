@@ -48,11 +48,7 @@ def fmt_annotation(value: Any) -> str:
         return value.__name__
 
     text = str(value)
-    return (
-        text.replace("typing.", "")
-        .replace("<class '", "")
-        .replace("'>", "")
-    )
+    return text.replace("typing.", "").replace("<class '", "").replace("'>", "")
 
 
 def safe_signature(obj: Any) -> str:
@@ -275,6 +271,7 @@ def render_module_page(module) -> list[str]:
 
     return lines
 
+
 def humanize_title(value: str) -> str:
     """Convert snake_case or module names into readable titles."""
 
@@ -304,9 +301,7 @@ def write_myst_yml(api_toc_lines: list[str]) -> None:
     placeholder = "{{ API_TOC }}"
 
     if placeholder not in template:
-        raise RuntimeError(
-            f"{template_path} is missing the {placeholder} placeholder."
-        )
+        raise RuntimeError(f"{template_path} is missing the {placeholder} placeholder.")
 
     api_toc = "\n".join(api_toc_lines)
 
@@ -454,9 +449,9 @@ def main() -> None:
     #   MyST warnings recommend including .md extensions explicitly.
     # -------------------------------------------------------------------------
     toc_lines = [
-    "    - title: Tools",
-    "      children:",
-    "        - file: docs/api/index.md",
+        "    - title: Tools",
+        "      children:",
+        "        - file: docs/api/index.md",
     ]
 
     for group in sorted(grouped_modules):
@@ -474,9 +469,7 @@ def main() -> None:
             for label, filename in sorted(grouped_modules[group][subgroup]):
                 stem = Path(filename).stem
 
-                toc_lines.append(
-                    f"                - file: docs/api/{stem}.md"
-                )
+                toc_lines.append(f"                - file: docs/api/{stem}.md")
 
     toc_path = ROOT / "docs" / "api_toc.yml"
     toc_path.write_text("\n".join(toc_lines), encoding="utf-8")
@@ -484,10 +477,6 @@ def main() -> None:
     write_myst_yml(toc_lines)
     print("Wrote myst.yml from myst.yml.template")
 
-    
-
 
 if __name__ == "__main__":
     main()
-
-    

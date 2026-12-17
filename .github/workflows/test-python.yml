@@ -29,9 +29,11 @@ jobs:
       - name: Check formatting with ruff
         run: pixi run format-check
 
+      - name: Lint with ruff
+        run: pixi run lint
+
       - name: compile Go binaries
         run: pixi run build-go
 
       - name: Run tests
         run: pixi run test
-

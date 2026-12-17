@@ -302,4 +302,3 @@ Args:
     log_source: the Level 0 stream the rows came from, which is
         recorded.
     raise_on_partial: as :meth:`ingest`.
-

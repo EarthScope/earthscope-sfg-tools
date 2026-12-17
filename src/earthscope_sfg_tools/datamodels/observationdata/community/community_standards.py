@@ -2,13 +2,9 @@
 
 from __future__ import annotations
 
-import datetime
-from typing import Any
 
 import pandera.pandas as pa
-import pymap3d as pm
 from pandera.typing import Series
-from pydantic import BaseModel
 
 
 class SFGDSTFSeafloorAcousticData(pa.DataFrameModel):

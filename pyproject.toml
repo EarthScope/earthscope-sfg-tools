@@ -17,8 +17,19 @@ dependencies = [
   "pyarrow>=17",  # the sfg SDK reads sfg's Arrow output
 ]
 name = "earthscope-sfg-tools"
-requires-python = ">= 3.11"
 version = "0.2.1"
+description = "Seafloor geodesy data tools: the sfg Go binary, its Python client, and the Iceberg catalog"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">= 3.11"
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Go",
+  "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Repository = "https://github.com/EarthScope/earthscope-sfg-tools"
 
 [project.scripts]
 sfg-catalog = "earthscope_sfg_tools.catalog.cli:main"
@@ -75,9 +86,10 @@ geolab = { features = ["jupyter"], solve-group = "default" }
 
 
 [tool.pixi.tasks]
-build-go = { cmd = "make -B", cwd= "src/go", description = "Build Go binary for Novatel to RINEX conversion" }
+build-go = { cmd = "make -B", cwd= "src/go", description = "Build the sfg Go binary" }
 test = { cmd = "pytest tests/ -v", description = "Run the test suite" }
 lint = { cmd = "ruff check src/ tests/", description = "Lint with ruff" }
+test-go = { cmd = "go test ./...", cwd = "src/go", description = "Run the Go tests, including dev/verify" }
 format-check = { cmd = "ruff format --check src/ tests/", description = "Check formatting" }
 format = { cmd = "ruff format src/ tests/", description = "Auto-format source" }
 docs = { cmd = "myst start", description = "Serve docs locally with live reload" }
@@ -91,3 +103,6 @@ docs-build = { cmd = "myst build --html", description = "Build docs as static HT
 CGO_ENABLED = "1"
 DYLD_LIBRARY_PATH = "$PIXI_PROJECT_ROOT/.pixi/envs/$PIXI_ENVIRONMENT_NAME/lib:$DYLD_LIBRARY_PATH"
 LD_LIBRARY_PATH = "$PIXI_PROJECT_ROOT/.pixi/envs/$PIXI_ENVIRONMENT_NAME/lib:$LD_LIBRARY_PATH"
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]

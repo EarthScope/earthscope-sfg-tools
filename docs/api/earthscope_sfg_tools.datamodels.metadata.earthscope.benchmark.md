@@ -109,4 +109,3 @@ Returns
 Optional[float]
     The TAT value, or None if no TAT is found for the given
     datetime.
-

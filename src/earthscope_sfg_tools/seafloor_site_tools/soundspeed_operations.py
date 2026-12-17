@@ -158,4 +158,3 @@ def interpolate_svp(svp: pd.DataFrame, additional_depth: float = 200.0) -> pd.Da
     svp = pd.concat([svp, new_svp], ignore_index=True)
     logger.info(f"Extended SVP to {additional_depth} m depth with interpolation.")
     return svp
-

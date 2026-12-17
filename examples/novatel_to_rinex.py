@@ -35,8 +35,11 @@ for file_type, log_source in [
     files = sorted(raw.glob(f"*{file_type}*"))
     if files:
         res = sfg.export_rinex(
-            out, paths=files, settings=settings,
-            log_source=log_source, modulo_ms=1000,
+            out,
+            paths=files,
+            settings=settings,
+            log_source=log_source,
+            modulo_ms=1000,
         )
         written += res.paths
 

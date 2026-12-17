@@ -28,15 +28,23 @@ from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 PLATFORM_TAGS = {
     ("darwin", "arm64"): "macosx_12_0_arm64",
     ("darwin", "amd64"): "macosx_12_0_x86_64",
-    ("linux", "amd64"): "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64",
-    ("linux", "arm64"): "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64",
+    (
+        "linux",
+        "amd64",
+    ): "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_1_x86_64",
+    (
+        "linux",
+        "arm64",
+    ): "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_1_aarch64",
     ("windows", "amd64"): "win_amd64",
     ("windows", "arm64"): "win_arm64",
 }
 
 
 def _go_env(name: str) -> str:
-    return subprocess.run(["go", "env", name], capture_output=True, text=True, check=True).stdout.strip()
+    return subprocess.run(
+        ["go", "env", name], capture_output=True, text=True, check=True
+    ).stdout.strip()
 
 
 class GoBuildHook(BuildHookInterface):
@@ -75,9 +83,19 @@ class GoBuildHook(BuildHookInterface):
         self.app.display_info(f"Building sfg for {goos}/{goarch} ...")
         env = dict(os.environ, CGO_ENABLED="0", GOOS=goos, GOARCH=goarch)
         subprocess.run(
-            ["go", "build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w",
-             "-o", str(out), "./cmd/sfg"],
-            cwd=go_dir, env=env, check=True,
+            [
+                "go",
+                "build",
+                "-trimpath",
+                "-buildvcs=false",
+                "-ldflags=-s -w",
+                "-o",
+                str(out),
+                "./cmd/sfg",
+            ],
+            cwd=go_dir,
+            env=env,
+            check=True,
         )
 
         build_data["force_include"][str(out)] = f"earthscope_sfg_tools/bin/{exe}"

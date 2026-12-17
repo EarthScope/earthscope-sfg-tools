@@ -93,7 +93,7 @@
   3. Resolve each `res.RowTypes()` to the table of `db` whose `Def().RowType` matches. Use `i.tables` keyed by `{db.Name, def.Name}`; a declared-but-absent table gives the existing `ErrNotInCatalog` error. A type with no table in `db` is an error `"<T>: no table in database <db>"`, collected without stopping.
   4. For the resolved tables, in `db.Tables` declaration order: `BuildAny(rowsAsAny, scope)`, then `replace(ctx, tbl, props)`, then `Release`. Record `counts[name] = n`, and collect errors without stopping.
   5. Return `counts, errors.Join(errs...)`.
-  
+
   Doc comment: one commit per table; the database is an argument because a row type maps to one table per database, not per catalog (`gnssa_community_standard` is in L0 and L2); provenance comes from `res.Paths`.
 
 - [ ] **Step 3: Verify.** Run: `go build $(go list ./pkg/... | grep -v storage/raw) && go vet ./pkg/storage/iceberg/`, then `go list -deps ./pkg/storage/iceberg | grep 'fileparse/'`. Expected: build/vet clean, and the deps grep prints nothing (only the root `fileparse` package, no format packages or registry).

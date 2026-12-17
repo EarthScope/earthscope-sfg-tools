@@ -13,9 +13,7 @@ class NetworkData(BaseModel):
     """A named network of station sites."""
 
     name: str = Field(..., description="The network name")
-    stations: dict[str, Site] = Field(
-        default={}, description="Stations in the network"
-    )
+    stations: dict[str, Site] = Field(default={}, description="Stations in the network")
 
 
 class MetaDataCatalog(BaseModel):

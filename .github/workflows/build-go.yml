@@ -37,6 +37,12 @@ jobs:
         run: make -B
         working-directory: src/go
 
+      # Unit tests plus dev/verify (schema goldens, layer rules, README diagram).
+      - name: Go tests
+        if: runner.os != 'Windows'
+        run: go test ./...
+        working-directory: src/go
+
       # The Makefile is Unix-only (make + shell conditionals), so Windows runs
       # go build directly and checks the resulting exe starts.
       - name: Build Go binary (Windows)
