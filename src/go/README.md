@@ -206,20 +206,22 @@ A Glue catalog holds every database of the AWS account and region, so an SFG cat
 
 ## Python Usage
 
-Building the wheel (`pip install .`, or `pixi run build-go`) compiles the binary and bundles it with the package. The Python wrappers find it with `go_utils.find_binary`:
+The Python client is `earthscope_sfg_tools.sfg.Sfg`. A platform wheel (built by `hatch_build.py`, or `scripts/build_wheels.sh` for every platform) bundles the binary at `earthscope_sfg_tools/bin/sfg`. `find_binary` looks for it in this order: `$SFG_BINARY`, the wheel's bundled binary, `src/go/build/sfg_<os>_<arch>` in a source checkout (`make`, or `pixi run build-go`), then `sfg` on `PATH`.
 
 ```python
-from earthscope_sfg_tools.novatel_tools.novatel_to_rinex_operations import nov0002rnx
-from earthscope_sfg_tools.novatel_tools.novatel_level0_operations import nov000_to_level0
-from earthscope_sfg_tools.rinex_tools.crinex import crinex_compress
-from earthscope_sfg_tools.rinex_tools.quality_control import rnxqc
+from earthscope_sfg_tools.sfg import Catalog, Sfg
+
+client = Sfg(Catalog.local("./warehouse"))
+obs = client.parse_table("data/", scope="NET/STA/CAMP", table="gnss_observations")
+client.ingest("data/", scope="NET/STA/CAMP")
+inspva = client.read_table("NET/STA/CAMP", "inspva")
 ```
 
 ## Troubleshooting
 
 ### Binary not found
 If you get `BinaryNotFoundError`, ensure:
-1. The binary is built in `src/go/build/`, or the package was installed from a wheel built with Go on the `PATH`
+1. The binary is built in `src/go/build/`, the package was installed from a platform wheel (one built with Go on the `PATH`), or `SFG_BINARY` points at it
 2. The binary matches your platform (check with the `file` command)
 
 ## Architecture
